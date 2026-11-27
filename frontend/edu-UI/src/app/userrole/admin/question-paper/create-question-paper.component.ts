@@ -68,6 +68,7 @@ export interface PaperSection {
   order_number: number;
   questions: PaperQuestion[];
   targetCount?: number | null;
+  maxQuestionsToAnswer?: number | null;
   marksPerQ?: number | null;
   _collapsed?: boolean;
 }
@@ -179,6 +180,7 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
   newSectionSubHeading = '';
   newSectionType: 'objective' | 'descriptive' = 'objective';
   newSectionTargetCount: number | null = null;
+  newSectionMaxQuestionsToAnswer: number | null = null;
   newSectionMarksPerQ: number | null = null;
 
   // ── Upload Existing Question Paper Modal State ──
@@ -314,6 +316,7 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
   tempSelectedPaperId = '';
   filterPaperSearchQuery = '';
   filterPaperDept = '';
+  filterPaperTeam = '';
   filterPaperSubj = '';
   filterPaperCreatedDate = '';
   filterPaperCreatedDateStart: Date | null = null;
@@ -506,7 +509,7 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
 
   get terminology(): InstituteTerminology {
     let ind = '';
-    const instId = this.institute;
+    const instId = this.filterPaperInstituteId || this.institute;
     if (instId && this.institutes && this.institutes.length) {
       const inst = this.institutes.find((i: any) => String(i.id) === String(instId));
       if (inst && (inst.industry_type || (inst as any).industry)) {
@@ -1443,6 +1446,7 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
           instructions: sec.instructions || sec.sub_heading || '',
           question_type: sec.question_type || 'objective',
           targetCount: Number(sec.target_count ?? sec.targetCount) || null,
+          maxQuestionsToAnswer: Number(sec.max_questions_to_answer ?? sec.maxQuestionsToAnswer) || null,
           order_number: sec.order_number || idx + 1,
           questions: Array.isArray(sec.questions)
             ? sec.questions.map((q: any) => {
@@ -2665,7 +2669,10 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
   }
 
   getSectionMarks(section: PaperSection): number {
-    return (section.questions || []).reduce((sum, q) => sum + (Number(q.marks) || 0), 0);
+    const qs = section.questions || [];
+    const maxQ = Number((section as any).maxQuestionsToAnswer) || 0;
+    const effectiveQs = maxQ > 0 ? qs.slice(0, maxQ) : qs;
+    return effectiveQs.reduce((sum, q) => sum + (Number(q.marks) || 0), 0);
   }
 
   getSectionMarksPerQ(section: PaperSection): number {
@@ -2681,39 +2688,49 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     if (!sec) return '';
     const questions = sec.questions || [];
     const count = questions.length;
+    const maxQ = Number((sec as any).maxQuestionsToAnswer) || 0;
     if (count === 0) {
       const target = (sec as any).targetCount;
-      if (target && target > 0) {
+      const effCount = maxQ > 0 ? maxQ : target;
+      if (effCount && effCount > 0) {
         const marks = this.getSectionMarksPerQ(sec) || 1;
-        return `${target} × ${marks} = ${target * marks}`;
+        return `${effCount} × ${marks} = ${effCount * marks}`;
       }
       return '';
     }
-    const marksList = questions.map((q) => Number(q.marks) || 0).filter((m) => m > 0);
+    const effCount = maxQ > 0 ? Math.min(maxQ, count) : count;
+    const marksList = questions.slice(0, effCount).map((q) => Number(q.marks) || 0).filter((m) => m > 0);
     const uniqueMarks = [...new Set(marksList)];
     const marksPerQ = uniqueMarks.length === 1 ? uniqueMarks[0] : (this.getSectionMarksPerQ(sec) || 1);
     const totalMarks = this.getSectionMarks(sec);
 
     if (uniqueMarks.length <= 1) {
-      return `${count} × ${marksPerQ} = ${totalMarks}`;
+      return `${effCount} × ${marksPerQ} = ${totalMarks}`;
     } else {
-      return `${count} Qs = ${totalMarks} Marks`;
+      return `${effCount} Qs = ${totalMarks} Marks`;
     }
   }
 
   getSectionMetaMarksFormula(sec: PaperSection): string {
     if (!sec) return '';
     const questions = sec.questions || [];
+    const maxQ = Number((sec as any).maxQuestionsToAnswer) || 0;
 
     if (questions.length === 0) {
       const marksPerQ = this.getSectionMarksPerQ(sec) || 1;
+      if (maxQ > 0) {
+        const cleanMax = Number((maxQ * marksPerQ).toFixed(2));
+        return `${maxQ} × ${marksPerQ} = ${cleanMax} ${cleanMax === 1 ? 'mark' : 'marks'} (max attemptable)`;
+      }
       return `0 × ${marksPerQ} = 0 marks`;
     }
 
+    const effCount = maxQ > 0 ? Math.min(maxQ, questions.length) : questions.length;
+    const effectiveQuestions = questions.slice(0, effCount);
     const countsByMark = new Map<number, number>();
     let totalMarks = 0;
 
-    for (const q of questions) {
+    for (const q of effectiveQuestions) {
       const m = Number(q.marks) || 0;
       totalMarks += m;
       countsByMark.set(m, (countsByMark.get(m) || 0) + 1);
@@ -2725,7 +2742,9 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
       .join(' + ');
     const unit = cleanTotal === 1 ? 'mark' : 'marks';
 
-    return `${formula} = ${cleanTotal} ${unit}`;
+    return maxQ > 0
+      ? `${formula} = ${cleanTotal} ${unit} (any ${effCount} of ${questions.length})`
+      : `${formula} = ${cleanTotal} ${unit}`;
   }
 
   getOptionLabel(index: number): string {
@@ -3759,6 +3778,7 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     this.newSectionSubHeading = 'Answer all questions.';
     this.newSectionType = 'objective';
     this.newSectionTargetCount = null;
+    this.newSectionMaxQuestionsToAnswer = null;
     this.newSectionMarksPerQ = null;
     this.editingSectionIndex = -1;
     this.showAddSectionModal = true;
@@ -3773,6 +3793,7 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
       sec.sub_heading || sec.instructions || this.getSectionSubHeading(sec);
     this.newSectionType = sec.question_type;
     this.newSectionTargetCount = (sec as any).targetCount || null;
+    this.newSectionMaxQuestionsToAnswer = (sec as any).maxQuestionsToAnswer || null;
     this.newSectionMarksPerQ = this.getSectionMarksPerQ(sec) || null;
     this.showAddSectionModal = true;
   }
@@ -3781,6 +3802,7 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     this.showAddSectionModal = false;
     this.editingSectionIndex = -1;
     this.newSectionSubHeading = '';
+    this.newSectionMaxQuestionsToAnswer = null;
   }
 
   getSectionSubHeading(sec: PaperSection): string {
@@ -3801,14 +3823,48 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     const name = this.newSectionName.trim();
     const subHeading = this.newSectionSubHeading ? this.newSectionSubHeading.trim() : '';
 
+    let maxQToAnswer: number | null = null;
+    if (
+      this.newSectionMaxQuestionsToAnswer !== null &&
+      this.newSectionMaxQuestionsToAnswer !== undefined &&
+      String(this.newSectionMaxQuestionsToAnswer).trim() !== ''
+    ) {
+      maxQToAnswer = Number(this.newSectionMaxQuestionsToAnswer);
+      if (!Number.isInteger(maxQToAnswer) || maxQToAnswer < 1) {
+        notify('Maximum questions to answer must be a positive whole number', 'error');
+        return;
+      }
+      const existingQCount =
+        this.editingSectionIndex >= 0
+          ? (this.sections[this.editingSectionIndex]?.questions?.length || 0)
+          : 0;
+      const upperBound = this.newSectionTargetCount || existingQCount;
+      if (upperBound > 0 && maxQToAnswer > upperBound) {
+        notify(
+          `Maximum questions to answer (${maxQToAnswer}) cannot exceed total questions in section (${upperBound})`,
+          'error'
+        );
+        return;
+      }
+    }
+
     if (this.editingSectionIndex >= 0) {
       // Editing existing section
       const sec = this.sections[this.editingSectionIndex];
+      const currentCount = sec.questions?.length || 0;
+      if (this.newSectionTargetCount && this.newSectionTargetCount < currentCount) {
+        notify(
+          `Cannot set total questions to ${this.newSectionTargetCount} because ${currentCount} question(s) are already added. Remove extra questions first.`,
+          'error'
+        );
+        return;
+      }
       sec.name = name;
       sec.sub_heading = subHeading;
       sec.instructions = subHeading;
       sec.question_type = this.newSectionType;
       sec.targetCount = this.newSectionTargetCount || null;
+      sec.maxQuestionsToAnswer = maxQToAnswer;
       sec.marksPerQ = this.newSectionMarksPerQ || null;
       this.markDirty();
       this.closeAddSectionModal();
@@ -3827,6 +3883,7 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
       order_number: this.sections.length + 1,
       questions: [],
       targetCount: this.newSectionTargetCount || null,
+      maxQuestionsToAnswer: maxQToAnswer,
       marksPerQ: this.newSectionMarksPerQ || null,
     };
     this.sections.push(newSec as PaperSection);
@@ -5012,9 +5069,34 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     return selectable.some((q) => q.selected) && !this.isAllModalQuestionsSelected();
   }
 
+  get remainingModalSlots(): number {
+    const activeSec = this.activeModalSection;
+    if (!activeSec || !activeSec.targetCount) return Infinity;
+    return Math.max(0, activeSec.targetCount - (activeSec.questions?.length || 0));
+  }
+
   toggleSelectAllModalQuestions(checked: boolean) {
     const selectable = this.selectableModalQuestions;
-    selectable.forEach((q) => (q.selected = checked));
+    if (!checked) {
+      selectable.forEach((q) => (q.selected = false));
+      return;
+    }
+    const limit = this.remainingModalSlots;
+    if (limit <= 0) {
+      notify(`This section already reached its limit of ${this.activeModalSection?.targetCount} questions`, 'error');
+      return;
+    }
+    let currentlySelected = this.selectedModalQuestionsCount;
+    for (const q of selectable) {
+      if (!q.selected) {
+        if (currentlySelected >= limit) break;
+        q.selected = true;
+        currentlySelected++;
+      }
+    }
+    if (selectable.length > limit) {
+      notify(`Only ${limit} slot(s) remaining in ${this.activeModalSection?.name}`, 'info');
+    }
   }
 
   toggleModalQuestion(
@@ -5022,6 +5104,14 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     checked: boolean
   ) {
     if (q.alreadyInOtherSection) return;
+    if (checked && this.selectedModalQuestionsCount >= this.remainingModalSlots) {
+      q.selected = false;
+      notify(
+        `You can only add ${this.remainingModalSlots} more question(s) to ${this.activeModalSection?.name}`,
+        'error'
+      );
+      return;
+    }
     q.selected = checked;
   }
 
@@ -5032,6 +5122,15 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     const toAdd = this.modalQuestions.filter((q) => q.selected && !q.alreadyInOtherSection);
     if (!toAdd.length) {
       notify('Please select at least one question to add', 'error');
+      return;
+    }
+
+    const currentLen = activeSec.questions?.length || 0;
+    if (activeSec.targetCount && currentLen + toAdd.length > activeSec.targetCount) {
+      notify(
+        `Cannot add ${toAdd.length} question(s). ${activeSec.name} allows ${activeSec.targetCount} total (${currentLen} already added).`,
+        'error'
+      );
       return;
     }
 
@@ -5325,11 +5424,24 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     this.tempSelectedPaperId = '';
     this.filterPaperSearchQuery = '';
     this.filterPaperDept = '';
+    this.filterPaperTeam = '';
     this.filterPaperSubj = '';
     this.filterPaperCreatedDate = '';
     this.filterPaperCreatedDateStart = null;
     this.filterPaperCreatedDateEnd = null;
     this.filterPaperCreatedByMe = false;
+  }
+
+  onFilterPaperDeptChange(): void {
+    if (this.filterPaperTeam) {
+      const stillValid = this.filteredTeamsForPaperFilter.some(
+        (t) => String(t.id) === String(this.filterPaperTeam)
+      );
+      if (!stillValid) {
+        this.filterPaperTeam = '';
+      }
+    }
+    this.onFilterPaperCriteriaChange();
   }
 
   onFilterPaperCriteriaChange(): void {
@@ -5341,7 +5453,6 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
         this.tempSelectedPaperId = '';
       }
     }
-    this.buildPaperFilterChips();
     this.cdr.detectChanges();
   }
 
@@ -5396,7 +5507,6 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     this.filterPaperCreatedDateStart = null;
     this.filterPaperCreatedDateEnd = null;
     this.filterPaperCreatedDate = '';
-    this.buildPaperFilterChips();
     this.cdr.detectChanges();
   }
 
@@ -5407,7 +5517,11 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     }
     if (this.filterPaperDept) {
       const d = this.filteredDepartments.find(item => item.id === this.filterPaperDept);
-      if (d) this.appliedPaperFilterChips.push({ key: 'dept', label: `Dept: ${d.name}` });
+      if (d) this.appliedPaperFilterChips.push({ key: 'dept', label: `${this.terminology.deptLabel}: ${d.name}` });
+    }
+    if (this.filterPaperTeam) {
+      const t = (this.teams || []).find(item => String(item.id) === String(this.filterPaperTeam));
+      if (t) this.appliedPaperFilterChips.push({ key: 'team', label: `${this.terminology.teamLabel}: ${t.name}` });
     }
     if (this.filterPaperSubj) {
       const s = this.filteredSubjects.find(item => item.id === this.filterPaperSubj);
@@ -5429,6 +5543,9 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
       this.tempSelectedPaperId = '';
     } else if (key === 'dept') {
       this.filterPaperDept = '';
+      this.filterPaperTeam = '';
+    } else if (key === 'team') {
+      this.filterPaperTeam = '';
     } else if (key === 'subj') {
       this.filterPaperSubj = '';
     } else if (key === 'date') {
@@ -5487,6 +5604,27 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     );
   }
 
+  get filteredTeamsForPaperFilter(): Array<{
+    id: string;
+    name: string;
+    department_id?: string | null;
+    department_name?: string | null;
+  }> {
+    const list = this.teams || [];
+    if (!this.filterPaperDept) return list;
+    const deptObj = (this.departments || []).find(
+      (d) => String(d.id) === String(this.filterPaperDept)
+    );
+    const deptId = String(this.filterPaperDept).toLowerCase().trim();
+    const deptName = (deptObj?.name || '').toLowerCase().trim();
+    return list.filter((t) => {
+      const tDeptId = String(t.department_id || '').toLowerCase().trim();
+      const tDeptName = (t.department_name || '').toLowerCase().trim();
+      if (!tDeptId && !tDeptName) return true;
+      return tDeptId === deptId || (deptName && tDeptName === deptName);
+    });
+  }
+
   get filteredTemplatesInFilter(): any[] {
     let list = this.availableQuestionPaperTemplates || [];
 
@@ -5517,9 +5655,21 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     }
     list = masterPapers;
 
-    // 3. Filter by Department
+    // 3. Filter by Department / Class
     if (this.filterPaperDept) {
       list = list.filter(p => !p.department_id || String(p.department_id) === String(this.filterPaperDept));
+    }
+
+    // 3b. Filter by Team / Section
+    if (this.filterPaperTeam) {
+      const wantTeam = String(this.filterPaperTeam);
+      list = list.filter(p => {
+        if (p.team_id) return String(p.team_id) === wantTeam;
+        if (Array.isArray(p.teams) && p.teams.length > 0) {
+          return p.teams.some((t: any) => String(typeof t === 'object' ? (t.id || t.team_id) : t) === wantTeam);
+        }
+        return true;
+      });
     }
 
     // 4. Filter by Subject
@@ -6846,6 +6996,7 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
             instructions: sec.instructions || sec.sub_heading || '',
             question_type: sec.question_type || 'objective',
             targetCount: Number(sec.target_count ?? sec.targetCount) || null,
+            maxQuestionsToAnswer: Number(sec.max_questions_to_answer ?? sec.maxQuestionsToAnswer) || null,
             order_number: sec.order_number || idx + 1,
             questions: Array.isArray(sec.questions)
               ? sec.questions.map((q: any) => {
@@ -7130,6 +7281,7 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
         instructions: sec.instructions || sec.sub_heading || '',
         question_type: sec.question_type,
         target_count: (sec as any).targetCount || null,
+        max_questions_to_answer: (sec as any).maxQuestionsToAnswer || null,
         order_number: idx + 1,
         questions: (sec.questions || []).map((q, qIdx) => ({
           question_id: q.id,

@@ -1018,6 +1018,14 @@ def ensure_exam_columns(session):
                 BEGIN
                     ALTER TABLE ExamSections ADD instructions NVARCHAR(MAX) NULL;
                 END;
+                IF COL_LENGTH('ExamSections', 'max_questions_to_answer') IS NULL
+                BEGIN
+                    ALTER TABLE ExamSections ADD max_questions_to_answer INT NULL;
+                END;
+                IF COL_LENGTH('Answers', 'is_ignored') IS NULL
+                BEGIN
+                    ALTER TABLE Answers ADD is_ignored INT DEFAULT 0;
+                END;
             """))
             session.commit()
         except Exception as section_schema_err:
@@ -1351,6 +1359,27 @@ def add_exam(request):
             for sec_idx, sec in enumerate(sections_list, 1):
                 sec_name = sec.get("name") or f"Section {sec_idx}"
                 sec_type = sec.get("question_type") or "objective"
+                raw_target_cnt = sec.get("target_count") or sec.get("targetCount")
+                raw_max_q = sec.get("max_questions_to_answer")
+                if raw_max_q is None:
+                    raw_max_q = sec.get("maxQuestionsToAnswer")
+                max_q_val = None
+                if raw_max_q is not None and str(raw_max_q).strip() != "":
+                    try:
+                        max_q_val = int(raw_max_q)
+                    except (TypeError, ValueError):
+                        session.rollback()
+                        session.close()
+                        return {"statusMessage": f"Invalid maximum questions to answer in {sec_name}", "status": False}, 400
+                    sec_qs_len = len(sec.get("questions", []) or [])
+                    sec_total_q = int(raw_target_cnt) if raw_target_cnt else sec_qs_len
+                    if max_q_val < 1 or (sec_total_q > 0 and max_q_val > sec_total_q):
+                        session.rollback()
+                        session.close()
+                        return {
+                            "statusMessage": f"Maximum questions to answer ({max_q_val}) in {sec_name} must be between 1 and total questions ({sec_total_q}).",
+                            "status": False,
+                        }, 400
                 new_sec = ExamSection(
                     exam_id=exam_id,
                     name=sec_name,
@@ -1359,7 +1388,8 @@ def add_exam(request):
                     or sec.get("sub_heading")
                     or "",
                     question_type=sec_type,
-                    target_count=sec.get("target_count") or sec.get("targetCount"),
+                    target_count=raw_target_cnt,
+                    max_questions_to_answer=max_q_val,
                     order_number=sec.get("order_number") or sec_idx,
                 )
                 session.add(new_sec)
@@ -1680,6 +1710,27 @@ def update_exam(request):
             for sec_idx, sec in enumerate(sections_list, 1):
                 sec_name = sec.get("name") or f"Section {sec_idx}"
                 sec_type = sec.get("question_type") or "objective"
+                raw_target_cnt = sec.get("target_count") or sec.get("targetCount")
+                raw_max_q = sec.get("max_questions_to_answer")
+                if raw_max_q is None:
+                    raw_max_q = sec.get("maxQuestionsToAnswer")
+                max_q_val = None
+                if raw_max_q is not None and str(raw_max_q).strip() != "":
+                    try:
+                        max_q_val = int(raw_max_q)
+                    except (TypeError, ValueError):
+                        session.rollback()
+                        session.close()
+                        return {"statusMessage": f"Invalid maximum questions to answer in {sec_name}", "status": False}, 400
+                    sec_qs_len = len(sec.get("questions", []) or [])
+                    sec_total_q = int(raw_target_cnt) if raw_target_cnt else sec_qs_len
+                    if max_q_val < 1 or (sec_total_q > 0 and max_q_val > sec_total_q):
+                        session.rollback()
+                        session.close()
+                        return {
+                            "statusMessage": f"Maximum questions to answer ({max_q_val}) in {sec_name} must be between 1 and total questions ({sec_total_q}).",
+                            "status": False,
+                        }, 400
                 new_sec = ExamSection(
                     exam_id=exam_id,
                     name=sec_name,
@@ -1688,7 +1739,8 @@ def update_exam(request):
                     or sec.get("sub_heading")
                     or "",
                     question_type=sec_type,
-                    target_count=sec.get("target_count") or sec.get("targetCount"),
+                    target_count=raw_target_cnt,
+                    max_questions_to_answer=max_q_val,
                     order_number=sec.get("order_number") or sec_idx,
                 )
                 session.add(new_sec)
@@ -3016,6 +3068,7 @@ def get_exam_details(request):
                             or getattr(sec, "sub_heading", "")
                             or "",
                             "target_count": getattr(sec, "target_count", None),
+                            "max_questions_to_answer": getattr(sec, "max_questions_to_answer", None),
                             "order_number": sec.order_number,
                             "questions": sec_questions,
                         }
@@ -5163,6 +5216,120 @@ def get_student_evaluation_details(request, current_user=None):
         }, 500
 
 
+def _calculate_paper_total_marks(session, target_exam_ids):
+    """
+    Calculates maximum possible marks for a handwritten paper exam,
+    respecting ExamSection.max_questions_to_answer when configured.
+    Legacy sections with max_questions_to_answer IS NULL sum all questions.
+    """
+    if not target_exam_ids:
+        return 0.0
+
+    sec_rows = (
+        session.query(ExamSection)
+        .filter(ExamSection.exam_id.in_(target_exam_ids))
+        .order_by(ExamSection.order_number.asc(), ExamSection.created_date.asc())
+        .all()
+    )
+    total_possible = 0.0
+    seen_qids = set()
+
+    for sec in sec_rows:
+        sec_id_str = str(sec.section_id)
+        sec_eqms = (
+            session.query(ExamQuestionMapping, Question)
+            .join(Question, Question.question_id == ExamQuestionMapping.question_id)
+            .filter(
+                ExamQuestionMapping.exam_id.in_(target_exam_ids),
+                or_(
+                    ExamQuestionMapping.section_id == sec_id_str,
+                    ExamQuestionMapping.section_id == sec.section_id,
+                    func.cast(ExamQuestionMapping.section_id, String) == sec_id_str,
+                ),
+            )
+            .order_by(ExamQuestionMapping.order_number.asc())
+            .all()
+        )
+        sec_marks_list = []
+        for eqm, q in sec_eqms:
+            qid_str = str(q.question_id)
+            if qid_str not in seen_qids:
+                seen_qids.add(qid_str)
+                sec_marks_list.append(float(q.marks or 1.0))
+
+        max_q = getattr(sec, "max_questions_to_answer", None)
+        if max_q is not None and int(max_q) > 0:
+            sec_marks_list = sec_marks_list[: int(max_q)]
+        total_possible += sum(sec_marks_list)
+
+    # Include any remaining mapped questions not attached to a section
+    rem_eqms = (
+        session.query(ExamQuestionMapping, Question)
+        .join(Question, Question.question_id == ExamQuestionMapping.question_id)
+        .filter(ExamQuestionMapping.exam_id.in_(target_exam_ids))
+        .order_by(ExamQuestionMapping.order_number.asc())
+        .all()
+    )
+    for eqm, q in rem_eqms:
+        qid_str = str(q.question_id)
+        if qid_str not in seen_qids:
+            seen_qids.add(qid_str)
+            total_possible += float(q.marks or 1.0)
+
+    if total_possible <= 0:
+        ex_obj = session.query(Exam).filter(Exam.exam_id.in_(target_exam_ids)).first()
+        if ex_obj and getattr(ex_obj, "total_marks", None):
+            total_possible = float(ex_obj.total_marks)
+        elif ex_obj and getattr(ex_obj, "total_questions", None):
+            total_possible = float(ex_obj.total_questions)
+
+    return float(total_possible)
+
+
+def _filter_paper_eval_sections(rubric_sections, detected_q_nums_set):
+    """
+    Filters detected handwritten questions per section to at most
+    `max_questions_to_answer` in section order before Phase 2 Vision evaluation.
+    Returns (eval_sections, ignored_qids_set, ignored_limit_by_qid).
+    """
+    eval_sections = []
+    ignored_qids_set = set()
+    ignored_limit_by_qid = {}
+
+    for sec in rubric_sections:
+        sec_qs = sec.get("questions", [])
+        max_q = sec.get("max_questions_to_answer")
+        try:
+            max_q_int = int(max_q) if (max_q is not None and str(max_q).strip() != "") else None
+        except (TypeError, ValueError):
+            max_q_int = None
+
+        if detected_q_nums_set:
+            eligible_qs = [
+                q for q in sec_qs
+                if int(q.get("question_number", 0)) in detected_q_nums_set
+            ]
+        else:
+            eligible_qs = list(sec_qs)
+
+        if max_q_int is not None and max_q_int > 0 and len(eligible_qs) > max_q_int:
+            kept_qs = eligible_qs[:max_q_int]
+            dropped_qs = eligible_qs[max_q_int:]
+            for dq in dropped_qs:
+                dqid = str(dq.get("question_id"))
+                ignored_qids_set.add(dqid)
+                ignored_limit_by_qid[dqid] = max_q_int
+            eligible_qs = kept_qs
+
+        if eligible_qs:
+            eval_sections.append({
+                "section_name": sec.get("section_name", "Section"),
+                "questions": eligible_qs,
+            })
+
+    return eval_sections, ignored_qids_set, ignored_limit_by_qid
+
+
 def finalize_student_evaluation(request, current_user=None):
     """
     Finalizes the teacher review for a student's answer sheet attempt.
@@ -5214,27 +5381,35 @@ def finalize_student_evaluation(request, current_user=None):
                 "status": False,
             }, 404
 
-        # Recalculate score from all Answer records
+        # Recalculate score from all counted Answer records (excluding ignored attempt-limit answers)
         answers = (
             session.query(Answer)
             .filter(func.cast(Answer.attempt_id, String) == str(attempt.attempt_id))
             .all()
         )
-        total_score = sum(float(a.marks_awarded or 0.0) for a in answers)
+        total_score = sum(
+            float(a.marks_awarded or 0.0)
+            for a in answers
+            if not getattr(a, "is_ignored", 0)
+        )
 
         exam = (
             session.query(Exam).filter(Exam.exam_id == exam_id).first()
             if exam_id
             else None
         )
+        ps = None
         if not exam and exam_id:
             from db.models import PaperSchedule
             ps = session.query(PaperSchedule).filter(PaperSchedule.schedule_id == str(exam_id)).first()
             if ps:
                 exam = session.query(Exam).filter(Exam.exam_id == ps.exam_id).first()
-        total_possible = float(exam.total_marks or 0) if exam else 0.0
+        target_exam_ids = [str(exam.exam_id)] if exam else ([str(exam_id)] if exam_id else [])
+        total_possible = _calculate_paper_total_marks(session, target_exam_ids)
         if total_possible <= 0:
-            total_possible = sum(float(a.marks_awarded or 0.0) for a in answers) or 1.0
+            total_possible = float(exam.total_marks or 0) if exam else 0.0
+        if total_possible <= 0:
+            total_possible = total_score or 1.0
 
         percentage = (
             round((total_score / total_possible * 100), 2)
@@ -5786,6 +5961,9 @@ def process_single_student_answer_sheet(
                         rubric_sections.append(
                             {
                                 "section_name": sec.name or "Section",
+                                "max_questions_to_answer": getattr(
+                                    sec, "max_questions_to_answer", None
+                                ),
                                 "questions": sec_q_list,
                             }
                         )
@@ -5894,6 +6072,8 @@ def process_single_student_answer_sheet(
 
             # Execute Phase 1: Question Detection + Phase 2: Isolated Evaluation
             evaluations_by_qid = {}
+            ignored_qids_set = set()
+            ignored_limit_by_qid = {}
             detected_pages_by_qid = {}
             detected_q_nums_set = set()
             pages_by_qnum = {}
@@ -5983,21 +6163,15 @@ def process_single_student_answer_sheet(
                         except (ValueError, TypeError):
                             pass
 
-                    # Phase 2: Evaluate detected and uncertain questions to keep token size safe and accurate
-                    eval_sections = []
-                    for sec in rubric_sections:
-                        eval_qs = [
-                            q for q in sec.get("questions", [])
-                            if int(q.get("question_number", 0)) in detected_q_nums_set
-                        ]
-                        if eval_qs:
-                            eval_sections.append({
-                                "section_name": sec.get("section_name", "Section"),
-                                "questions": eval_qs
-                            })
-                    # If no questions detected at all, evaluate full rubric
+                    # Phase 2: Evaluate detected and uncertain questions (capped per section by max_questions_to_answer)
+                    eval_sections, ignored_qids_set, ignored_limit_by_qid = _filter_paper_eval_sections(
+                        rubric_sections, detected_q_nums_set
+                    )
+                    # If no questions detected at all, evaluate full rubric (still respecting section caps)
                     if not eval_sections:
-                        eval_sections = rubric_sections
+                        eval_sections, ignored_qids_set, ignored_limit_by_qid = _filter_paper_eval_sections(
+                            rubric_sections, set()
+                        )
                     eval_rubric = {
                         "exam_id": eff_exam_id,
                         "schedule_id": eff_sched_id,
@@ -6190,8 +6364,23 @@ def process_single_student_answer_sheet(
                     ev = evaluations_by_qid.get(qid_str) if is_detected else None
                     manual_review = 1 if (is_uncertain and not ev) else 0
 
+                    is_ignored_flag = 1 if qid_str in ignored_qids_set else 0
                     matched_opt_id = None
-                    if is_objective:
+                    if is_ignored_flag:
+                        awarded = 0.0
+                        is_corr = 0
+                        is_val = 1
+                        manual_review = 0
+                        conf = 95
+                        limit_num = ignored_limit_by_qid.get(qid_str)
+                        fb = (
+                            f"Ignored: Exceeded section maximum attemptable questions limit ({limit_num})."
+                            if limit_num
+                            else "Ignored: Exceeded section maximum attemptable questions limit."
+                        )
+                        detected_pages = pages_by_qnum.get(q_num) or []
+                        student_snippet = ""
+                    elif is_objective:
                         student_snippet = ev.get("student_answer_snippet", "").strip() if ev else ""
                         detected_pages = (
                             detected_pages_by_qid.get(qid_str)
@@ -6275,6 +6464,7 @@ def process_single_student_answer_sheet(
                         existing_ans.is_validated = is_val
                         existing_ans.is_correct = is_corr
                         existing_ans.manual_review_required = manual_review
+                        existing_ans.is_ignored = is_ignored_flag
                         existing_ans.written_answer = meta_payload
                         if is_objective:
                             existing_ans.selected_option_id = matched_opt_id
@@ -6290,6 +6480,7 @@ def process_single_student_answer_sheet(
                             ai_marks=awarded if is_val else None,
                             ai_confidence=conf,
                             manual_review_required=manual_review,
+                            is_ignored=is_ignored_flag,
                             feedback=fb,
                             is_validated=is_val,
                             is_correct=is_corr,
@@ -6390,7 +6581,7 @@ def process_single_student_answer_sheet(
                         except Exception as cb_err:
                             print(f"[upload_answer_sheet] progress callback warning: {cb_err}")
 
-            # Calculate final attempt score and percentage strictly from successfully saved Answer records in DB
+            # Calculate final attempt score and percentage strictly from counted Answer records in DB
             saved_answers = (
                 session.query(Answer)
                 .filter(func.cast(Answer.attempt_id, String) == str(attempt_id))
@@ -6399,16 +6590,10 @@ def process_single_student_answer_sheet(
             total_awarded = sum(
                 float(ans.marks_awarded or 0.0)
                 for ans in saved_answers
+                if not getattr(ans, "is_ignored", 0)
             )
             attempt.score = total_awarded
-            from others.exam_review import get_exam_total_marks
-
-            total_possible, _ = get_exam_total_marks(
-                session,
-                exam_id=exam_id,
-                schedule_id=attempt.schedule_id,
-                attempt_id=str(attempt_id),
-            )
+            total_possible = _calculate_paper_total_marks(session, target_exam_ids)
             total_possible = float(total_possible or 0.0)
             final_percentage = 0.0
             if total_possible > 0:

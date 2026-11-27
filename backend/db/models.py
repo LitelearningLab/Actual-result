@@ -258,6 +258,7 @@ class ExamSection(Base):
      instructions = Column(String, nullable=True)
      question_type = Column(String, nullable=False)
      target_count = Column(Integer)
+     max_questions_to_answer = Column(Integer, nullable=True)
      order_number = Column(Integer, default=1)
      created_date = Column(DateTime, default=datetime.datetime.utcnow)
 
@@ -464,6 +465,7 @@ class Answer(Base):
      manual_review_required = Column(Integer, default=0)
      manual_marks = Column(Float)
      edit_reason = Column(Text)
+     is_ignored = Column(Integer, default=0)
      created_by = Column(String, default='cac37fab-4de6-4792-969b-96e57e3c910a')
      created_date = Column(DateTime, default=datetime.datetime.utcnow)
 

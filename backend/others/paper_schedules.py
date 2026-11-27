@@ -642,6 +642,7 @@ def get_paper_schedules(request, current_user=None):
                                 "questions": sec_questions,
                                 "question_type": sec.question_type,
                                 "target_count": sec.target_count,
+                                "max_questions_to_answer": getattr(sec, "max_questions_to_answer", None),
                                 "order_number": sec.order_number,
                             }
                         )

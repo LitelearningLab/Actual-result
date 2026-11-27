@@ -120,8 +120,16 @@
                             <label class="field-label">Institute <span class="req">*</span></label>
                             <mat-select class="qp-select" [(ngModel)]="institute" [disabled]="readOnly"
                                 panelClass="qp-select-dropdown-panel" disableOptionCentering
+                                (openedChange)="onInstituteOpenedChange($event)"
                                 (selectionChange)="onInstituteChange($event.value); markDirty()"
                                 placeholder="Select institute">
+                                <mat-option class="select-search-option" (click)="$event.stopPropagation()">
+                                    <input matInput class="select-search-input" placeholder="Search institute"
+                                        [(ngModel)]="instituteFilterSearch" [ngModelOptions]="{ standalone: true }"
+                                        (click)="$event.stopPropagation()" (keydown)="stopFilterSearchEvent($event)"
+                                        (keyup)="stopFilterSearchEvent($event)" />
+                                </mat-option>
+                                <mat-option *ngIf="filteredInstitutes.length === 0" disabled>No institutes found</mat-option>
                                 <mat-option *ngFor="let i of filteredInstitutes" [value]="i.id">{{i.name}}</mat-option>
                             </mat-select>
                         </div>
@@ -455,9 +463,43 @@
                                 </mat-form-field>
                             </ng-container>
 
+                            <!-- Category Filters: Class/Department & Section/Team -->
+                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px;">
+                                <mat-form-field appearance="outline" class="filter-item" floatLabel="always">
+                                    <mat-label>{{ terminology.deptLabel }}</mat-label>
+                                    <mat-select [(ngModel)]="filterPaperDept"
+                                        (selectionChange)="onFilterPaperDeptChange()"
+                                        [placeholder]="'Any ' + terminology.deptLabel">
+                                        <mat-option value="">All</mat-option>
+                                        <mat-option *ngFor="let d of filteredDepartments" [value]="d.id">{{ d.name }}</mat-option>
+                                    </mat-select>
+                                </mat-form-field>
+
+                                <mat-form-field appearance="outline" class="filter-item" floatLabel="always">
+                                    <mat-label>{{ terminology.teamLabel }}</mat-label>
+                                    <mat-select [(ngModel)]="filterPaperTeam"
+                                        (selectionChange)="onFilterPaperCriteriaChange()"
+                                        [placeholder]="'Any ' + terminology.teamLabel">
+                                        <mat-option value="">All</mat-option>
+                                        <mat-option *ngFor="let t of filteredTeamsForPaperFilter" [value]="t.id">{{ t.name }}</mat-option>
+                                    </mat-select>
+                                </mat-form-field>
+                            </div>
+
+                            <!-- Subject Filter -->
+                            <mat-form-field appearance="outline" class="filter-item" floatLabel="always" style="width: 100%;">
+                                <mat-label>Subject</mat-label>
+                                <mat-select [(ngModel)]="filterPaperSubj"
+                                    (selectionChange)="onFilterPaperCriteriaChange()"
+                                    placeholder="Any Subject">
+                                    <mat-option value="">All</mat-option>
+                                    <mat-option *ngFor="let s of filteredSubjects" [value]="s.id">{{ s.name }}</mat-option>
+                                </mat-select>
+                            </mat-form-field>
+
                             <!-- QUESTION PAPER SELECTOR (SINGLE ASTERISK ONLY) -->
-                            <mat-form-field appearance="outline" class="filter-item" floatLabel="always" style="width: 100%; margin-top: 4px;">
-                                <mat-label>Question Paper *</mat-label>
+                            <mat-form-field appearance="outline" class="filter-item" floatLabel="always" style="width: 100%;">
+                                <mat-label>Question Paper <span style="color: #ef4444;">*</span></mat-label>
                                 <mat-select [(ngModel)]="tempSelectedPaperId" placeholder="Select Question Paper"
                                     [disabled]="isSuperAdmin && !filterPaperInstituteId">
                                     <mat-option class="select-search-option" (click)="$event.stopPropagation()">
@@ -472,25 +514,6 @@
                                     </mat-option>
                                 </mat-select>
                             </mat-form-field>
-
-                            <!-- Category Filters: Department & Subject -->
-                            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                                <mat-form-field appearance="outline" class="filter-item" floatLabel="always">
-                                    <mat-label>Department</mat-label>
-                                    <mat-select [(ngModel)]="filterPaperDept" placeholder="Any Department">
-                                        <mat-option value="">All</mat-option>
-                                        <mat-option *ngFor="let d of filteredDepartments" [value]="d.id">{{ d.name }}</mat-option>
-                                    </mat-select>
-                                </mat-form-field>
-
-                                <mat-form-field appearance="outline" class="filter-item" floatLabel="always">
-                                    <mat-label>Subject</mat-label>
-                                    <mat-select [(ngModel)]="filterPaperSubj" placeholder="Any Subject">
-                                        <mat-option value="">All</mat-option>
-                                        <mat-option *ngFor="let s of filteredSubjects" [value]="s.id">{{ s.name }}</mat-option>
-                                    </mat-select>
-                                </mat-form-field>
-                            </div>
 
                             <!-- ── CREATED DATE FILTER (DATE RANGE PICKER) ── -->
                             <mat-form-field appearance="outline" class="filter-item user-date-filter" floatLabel="always"
@@ -757,6 +780,8 @@
                             <!-- Add Question button -->
                             <div class="sec-add-question-wrap" *ngIf="!readOnly">
                                 <button class="btn-sec-add-q" type="button"
+                                    [disabled]="!!(sec.targetCount && (sec.questions?.length || 0) >= sec.targetCount)"
+                                    [matTooltip]="(sec.targetCount && (sec.questions?.length || 0) >= sec.targetCount) ? 'Section question limit reached (' + sec.questions.length + '/' + sec.targetCount + ')' : ''"
                                     (click)="openAddQuestionModal(secIdx)">
                                     <mat-icon>add</mat-icon>
                                     <span>Add Question</span>
@@ -836,7 +861,7 @@
                     </button>
 
                     <!-- Answer Key Button: opens Answer Key Popup -->
-                    <button class="btn-sidebar-answer-key" type="button" (click)="openAnswerKeyModal()" *ngIf="!readOnly && sections.length > 0" title="Manage Answer Key: Upload or generate answers with AI">
+                    <button class="btn-sidebar-answer-key" type="button" (click)="openAnswerKeyModal()" *ngIf="formMode !== 'publish' && !readOnly && sections.length > 0" title="Manage Answer Key: Upload or generate answers with AI">
                         <mat-icon>vpn_key</mat-icon>
                         <span>Upload/Generate answer key</span>
                         
@@ -1121,6 +1146,14 @@
                     <label class="field-label">Total Questions in Section</label>
                     <input class="qp-input" type="number" [(ngModel)]="newSectionTargetCount" min="1" placeholder="e.g. 10" />
                 </div>
+                <!-- Maximum Questions to Answer (Optional) -->
+                <div class="form-group">
+                    <label class="field-label">Maximum Questions to Answer <span class="opt">(optional — leave blank for all compulsory)</span></label>
+                    <input class="qp-input" type="number" [(ngModel)]="newSectionMaxQuestionsToAnswer" min="1" [max]="newSectionTargetCount || null" placeholder="e.g. 8" />
+                    <div class="field-hint" *ngIf="newSectionMaxQuestionsToAnswer && newSectionMarksPerQ" style="margin-top: 4px; font-size: 12px; color: #059669; font-weight: 500;">
+                        Maximum Section Marks: {{ newSectionMaxQuestionsToAnswer }} × {{ newSectionMarksPerQ }} = {{ newSectionMaxQuestionsToAnswer * newSectionMarksPerQ }}
+                    </div>
+                </div>
                 <!-- Marks per question -->
                 <div class="form-group">
                     <label class="field-label">Marks per Question</label>
@@ -1339,7 +1372,8 @@
                     <div class="modal-q-row" *ngFor="let q of filteredModalQuestions"
                         [class.disabled]="q.alreadyInOtherSection"
                         [class.selected]="q.selected && !q.alreadyInOtherSection">
-                        <mat-checkbox [checked]="q.selected" [disabled]="q.alreadyInOtherSection"
+                        <mat-checkbox [checked]="q.selected"
+                            [disabled]="q.alreadyInOtherSection || (!q.selected && selectedModalQuestionsCount >= remainingModalSlots)"
                             (change)="toggleModalQuestion(q, $event.checked)">
                             <div class="modal-q-label">
                                 <span class="modal-q-text">{{ q.question }}</span>
