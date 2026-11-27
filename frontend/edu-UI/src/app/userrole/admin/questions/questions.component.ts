@@ -142,6 +142,7 @@ export class AdminQuestionsComponent {
   topic: string = '';
   targetUsersSubmitted: boolean = false;
   complexitySubmitted: boolean = false;
+  questionTypeSubmitted: boolean = false;
 
   get targetUsers(): string {
     return this.aiTargetUsers;
@@ -1036,6 +1037,7 @@ export class AdminQuestionsComponent {
     this.topic = '';
     this.targetUsersSubmitted = false;
     this.complexitySubmitted = false;
+    this.questionTypeSubmitted = false;
     this.activeMode = 'ai';
     this.plaintextEditor = false;
     this.selectedSourceFile = null;
@@ -1080,6 +1082,7 @@ export class AdminQuestionsComponent {
     }
 
     if (!this.aiQuestionType || !this.aiQuestionType.trim()) {
+      this.questionTypeSubmitted = true;
       try {
         notify('Please select a Question Type', 'error');
       } catch (e) {}
