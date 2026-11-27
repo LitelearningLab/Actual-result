@@ -107,7 +107,7 @@
             [class.active]="selectedTabIndex === 0"
             (click)="selectTab(0)">
             <span>Active</span>
-            <span class="tab-badge">{{ activeSource.data.length }}</span>
+            <span class="tab-badge">{{ activeSource.filteredData.length }}</span>
          </button>
 
          <button
@@ -116,7 +116,7 @@
             [class.active]="selectedTabIndex === 1"
             (click)="selectTab(1)">
             <span>Completed</span>
-            <span class="tab-badge">{{ completeSource.data.length }}</span>
+            <span class="tab-badge">{{ completeSource.filteredData.length }}</span>
          </button>
       </div>
    </div>
