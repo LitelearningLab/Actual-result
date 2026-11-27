@@ -2004,6 +2004,93 @@ def publish_exam(request):
         }, 500
 
 
+def _batch_exam_question_and_mark_stats(session, exam_ids):
+    """
+    Batch-computes (q_counts_by_exam, marks_by_exam) for a list of exam_ids.
+    - q_counts_by_exam: total distinct mapped questions per exam.
+    - marks_by_exam: sum of Question.marks per exam, respecting
+      ExamSection.max_questions_to_answer when configured (> 0).
+    """
+    q_counts_by_exam = {}
+    marks_by_exam = {}
+    if not exam_ids:
+        return q_counts_by_exam, marks_by_exam
+
+    sec_rows = (
+        session.query(
+            ExamSection.exam_id,
+            ExamSection.section_id,
+            ExamSection.max_questions_to_answer,
+        )
+        .filter(ExamSection.exam_id.in_(exam_ids))
+        .order_by(ExamSection.order_number.asc(), ExamSection.created_date.asc())
+        .all()
+    )
+    sections_by_exam = {}
+    for eid, sid, max_q in sec_rows:
+        sections_by_exam.setdefault(str(eid).strip().lower(), []).append(
+            (str(sid).strip().lower(), max_q)
+        )
+
+    eqm_rows = (
+        session.query(
+            ExamQuestionMapping.exam_id,
+            ExamQuestionMapping.section_id,
+            ExamQuestionMapping.question_id,
+            func.coalesce(Question.marks, 1),
+        )
+        .join(Question, Question.question_id == ExamQuestionMapping.question_id)
+        .filter(ExamQuestionMapping.exam_id.in_(exam_ids))
+        .order_by(ExamQuestionMapping.order_number.asc())
+        .all()
+    )
+
+    seen_by_exam = {}
+    sec_marks_by_exam = {}
+    unsectioned_by_exam = {}
+
+    for eid, sid, qid, q_marks in eqm_rows:
+        eid_str = str(eid).strip().lower()
+        qid_str = str(qid).strip().lower()
+        seen = seen_by_exam.setdefault(eid_str, set())
+        if qid_str in seen:
+            continue
+        seen.add(qid_str)
+
+        mark_val = float(q_marks if q_marks is not None else 1.0)
+        if sid is not None and str(sid).strip():
+            sec_marks_by_exam.setdefault(eid_str, {}).setdefault(
+                str(sid).strip().lower(), []
+            ).append(mark_val)
+        else:
+            unsectioned_by_exam[eid_str] = unsectioned_by_exam.get(eid_str, 0.0) + mark_val
+
+    for eid_raw in exam_ids:
+        eid_key = str(eid_raw)
+        eid_norm = eid_key.strip().lower()
+        seen = seen_by_exam.get(eid_norm, set())
+        q_counts_by_exam[eid_key] = len(seen)
+        total_m = 0.0
+        sec_map = sec_marks_by_exam.get(eid_norm, {})
+        handled_sids = set()
+
+        for sid_str, max_q in sections_by_exam.get(eid_norm, []):
+            handled_sids.add(sid_str)
+            m_list = sec_map.get(sid_str, [])
+            if max_q is not None and int(max_q) > 0:
+                m_list = m_list[: int(max_q)]
+            total_m += sum(m_list)
+
+        for sid_str, m_list in sec_map.items():
+            if sid_str not in handled_sids:
+                total_m += sum(m_list)
+
+        total_m += unsectioned_by_exam.get(eid_norm, 0.0)
+        marks_by_exam[eid_key] = total_m
+
+    return q_counts_by_exam, marks_by_exam
+
+
 def get_exam_details(request):
     db = SQLiteDB()
     session = db.connect()
@@ -2463,32 +2550,8 @@ def get_exam_details(request):
                     )
                     sec_counts_by_exam = {str(eid): (cnt or 0) for eid, cnt in sec_counts}
 
-                    # 4. Batch Question Counts & Added Marks using Distinct Subquery
-                    distinct_questions = (
-                        session.query(
-                            ExamQuestionMapping.exam_id.label("exam_id"),
-                            ExamQuestionMapping.question_id.label("question_id")
-                        )
-                        .filter(ExamQuestionMapping.exam_id.in_(exam_ids))
-                        .distinct()
-                        .subquery()
-                    )
-                    q_stats = (
-                        session.query(
-                            distinct_questions.c.exam_id,
-                            func.count(distinct_questions.c.question_id),
-                            func.sum(func.coalesce(Question.marks, 1))
-                        )
-                        .join(
-                            Question,
-                            Question.question_id == distinct_questions.c.question_id
-                        )
-                        .group_by(distinct_questions.c.exam_id)
-                        .all()
-                    )
-                    for eid, q_cnt, m_sum in q_stats:
-                        q_counts_by_exam[str(eid)] = int(q_cnt or 0)
-                        marks_by_exam[str(eid)] = float(m_sum or 0.0)
+                    # 4. Batch Question Counts & Added Marks (respecting section max_questions_to_answer)
+                    q_counts_by_exam, marks_by_exam = _batch_exam_question_and_mark_stats(session, exam_ids)
 
                     # 5. Batch Assigned User IDs (QuestionPaperUserAssignment.exam_id is uniqueidentifier in SQL Server)
                     try:

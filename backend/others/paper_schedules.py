@@ -31,6 +31,7 @@ from others.examschedule import (
     _review_settings,
 )
 from sqlalchemy import func, or_, String, text
+from others.exams import _batch_exam_question_and_mark_stats
 
 
 def _extract_paper_review_payload(data, defaults=None):
@@ -378,32 +379,8 @@ def get_paper_schedules(request, current_user=None):
                     )
                     sec_counts_by_exam = {str(eid): (cnt or 0) for eid, cnt in sec_rows}
 
-                    # 3. Batch question counts and marks using Distinct Subquery
-                    distinct_questions = (
-                        session.query(
-                            ExamQuestionMapping.exam_id.label("exam_id"),
-                            ExamQuestionMapping.question_id.label("question_id")
-                        )
-                        .filter(ExamQuestionMapping.exam_id.in_(exam_ids))
-                        .distinct()
-                        .subquery()
-                    )
-                    q_rows = (
-                        session.query(
-                            distinct_questions.c.exam_id,
-                            func.count(distinct_questions.c.question_id),
-                            func.sum(func.coalesce(Question.marks, 1))
-                        )
-                        .join(
-                            Question,
-                            Question.question_id == distinct_questions.c.question_id
-                        )
-                        .group_by(distinct_questions.c.exam_id)
-                        .all()
-                    )
-                    for eid, q_cnt, m_sum in q_rows:
-                        q_counts_by_exam[str(eid)] = int(q_cnt or 0)
-                        marks_by_exam[str(eid)] = float(m_sum or 0.0)
+                    # 3. Batch question counts and marks (respecting section max_questions_to_answer)
+                    q_counts_by_exam, marks_by_exam = _batch_exam_question_and_mark_stats(session, exam_ids)
 
                 if sched_ids:
                     # 4. Batch evaluation counts (Exam_Attempt.status == 'evaluated')
