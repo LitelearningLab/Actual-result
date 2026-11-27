@@ -162,31 +162,37 @@ export function buildPaperReviewPayload(cfg: PaperReviewSettings): Record<string
   template: `
     <div class="review-access-box">
       <div class="toggle-setting">
+        <div class="toggle-copy">
+          <div class="toggle-title">Multiple Review</div>
+          <span>
+            {{ settings.multiple_review
+              ? 'Students can open and review their results multiple times.'
+              : 'Single-time review: students can view the review only once.' }}
+          </span>
+        </div>
         <mat-slide-toggle
+          aria-label="Multiple Review"
           [(ngModel)]="settings.multiple_review"
           [disabled]="disabled"
           (ngModelChange)="emitChange()">
-          Multiple Review
         </mat-slide-toggle>
-        <span>
-          {{ settings.multiple_review
-            ? 'Students can open and review their results multiple times.'
-            : 'Single-time review: students can view the review only once.' }}
-        </span>
       </div>
 
       <div class="toggle-setting">
+        <div class="toggle-copy">
+          <div class="toggle-title">Instant Review</div>
+          <span>
+            {{ settings.instant_review
+              ? 'Review is available immediately once the paper is evaluated.'
+              : 'Review access is controlled by Schedule Review (date-wise) or Manually Enabled Review.' }}
+          </span>
+        </div>
         <mat-slide-toggle
+          aria-label="Instant Review"
           [(ngModel)]="settings.instant_review"
           [disabled]="disabled"
           (ngModelChange)="onInstantChange($event)">
-          Instant Review
         </mat-slide-toggle>
-        <span>
-          {{ settings.instant_review
-            ? 'Review is available immediately once the paper is evaluated.'
-            : 'Review access is controlled by Schedule Review (date-wise) or Manually Enabled Review.' }}
-        </span>
       </div>
 
       <div *ngIf="!settings.instant_review" class="review-options">
@@ -233,13 +239,16 @@ export function buildPaperReviewPayload(cfg: PaperReviewSettings): Record<string
         </div>
 
         <div *ngIf="settings.review_mode === 'manual'" class="manual-review-hint">
+          <div class="toggle-copy">
+            <div class="toggle-title">Enable Review Access Now</div>
+            <span>You can also toggle Manually Enabled Review ON/OFF directly from the Schedule Test tab table.</span>
+          </div>
           <mat-slide-toggle
+            aria-label="Enable Review Access Now"
             [(ngModel)]="settings.manual_review_enabled"
             [disabled]="disabled"
             (ngModelChange)="emitChange()">
-            Enable Review Access Now
           </mat-slide-toggle>
-          <span>You can also toggle Manually Enabled Review ON/OFF directly from the Schedule Test tab table.</span>
         </div>
       </div>
     </div>
@@ -253,17 +262,35 @@ export function buildPaperReviewPayload(cfg: PaperReviewSettings): Record<string
       }
       .toggle-setting {
         display: flex;
-        flex-direction: column;
-        gap: 0.25rem;
+        flex-direction: row;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1rem;
         padding: 0.75rem 0.875rem;
         background: #f8fafc;
         border: 1px solid #e2e8f0;
         border-radius: 0.625rem;
-        span {
-          font-size: 0.8rem;
-          color: #64748b;
-          padding-left: 3rem;
-        }
+      }
+      .toggle-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        min-width: 0;
+        flex: 1;
+      }
+      .toggle-title {
+        font-size: 0.9rem;
+        font-weight: 500;
+        color: #1e293b;
+        line-height: 1.3;
+      }
+      .toggle-copy span {
+        font-size: 0.8rem;
+        color: #64748b;
+      }
+      .toggle-setting mat-slide-toggle,
+      .manual-review-hint mat-slide-toggle {
+        flex-shrink: 0;
       }
       .review-options {
         display: flex;
@@ -290,15 +317,15 @@ export function buildPaperReviewPayload(cfg: PaperReviewSettings): Record<string
       }
       .manual-review-hint {
         display: flex;
-        flex-direction: column;
-        gap: 0.25rem;
-        padding-top: 0.375rem;
+        flex-direction: row;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1rem;
+        padding-top: 0.625rem;
         border-top: 1px dashed #cbd5e1;
-        span {
-          font-size: 0.78rem;
-          color: #64748b;
-          padding-left: 3rem;
-        }
+      }
+      .manual-review-hint .toggle-copy span {
+        font-size: 0.78rem;
       }
       @media (max-width: 600px) {
         .review-schedule-fields {
