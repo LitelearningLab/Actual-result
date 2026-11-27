@@ -88,6 +88,7 @@ export class PaperTestResultsComponent implements OnInit, AfterViewInit, OnDestr
   availableSubjects: string[] = [];
 
   private refreshTimer?: ReturnType<typeof setInterval>;
+  private recentlyConsumedAt = new Map<string, number>();
 
   constructor(
     private http: HttpClient,
@@ -230,9 +231,17 @@ export class PaperTestResultsComponent implements OnInit, AfterViewInit, OnDestr
         this.results = list.map((x: any) => {
           const isMulti = Boolean(x.multiple_review);
           const schedId = String(x.schedule_id || x.test_id || '');
-          const locallyConsumed = !isMulti && this.isConsumedLocally(schedId);
+          const serverConsumed = Boolean(x.review_consumed);
           const serverAvailable = Boolean(x.review_available ?? x.user_review);
-          const canReview = isMulti ? serverAvailable : serverAvailable && !locallyConsumed && !x.review_consumed;
+
+          // If the server unlocked this review (e.g. Manual OFF->ON or Scheduled window updated),
+          // clear any stale local consumption lock unless the student just clicked it in the last 8s.
+          if (isMulti || (!serverConsumed && serverAvailable && !this.isRecentlyClicked(schedId))) {
+            this.clearConsumedLocally(schedId);
+          }
+
+          const locallyConsumed = !isMulti && this.isConsumedLocally(schedId);
+          const canReview = isMulti ? serverAvailable : serverAvailable && !locallyConsumed && !serverConsumed;
 
           return {
             ...x,
@@ -334,10 +343,7 @@ export class PaperTestResultsComponent implements OnInit, AfterViewInit, OnDestr
     if (event) event.stopPropagation();
     if (!this.canReview(row)) return;
 
-    if (
-      String(row.review_mode || '').toLowerCase() === 'instant' &&
-      !row.multiple_review
-    ) {
+    if (!row.multiple_review) {
       this.dialog
         .open(ConfirmOneTimeReviewDialogComponent, {
           width: '32.8rem',
@@ -384,6 +390,7 @@ export class PaperTestResultsComponent implements OnInit, AfterViewInit, OnDestr
     if (!row || row.multiple_review) return;
     const key = String(row.schedule_id || row.test_id || '');
     if (key) {
+      this.recentlyConsumedAt.set(key, Date.now());
       try {
         const raw = sessionStorage.getItem('consumed_paper_reviews') || '[]';
         const list = JSON.parse(raw);
@@ -404,6 +411,29 @@ export class PaperTestResultsComponent implements OnInit, AfterViewInit, OnDestr
 
   onReviewClosed(): void {
     this.loadResults(false);
+  }
+
+  private isRecentlyClicked(scheduleId: string): boolean {
+    const ts = this.recentlyConsumedAt.get(scheduleId);
+    if (!ts) return false;
+    if (Date.now() - ts < 8000) return true;
+    this.recentlyConsumedAt.delete(scheduleId);
+    return false;
+  }
+
+  private clearConsumedLocally(scheduleId: string): void {
+    if (!scheduleId) return;
+    this.recentlyConsumedAt.delete(scheduleId);
+    try {
+      const raw = sessionStorage.getItem('consumed_paper_reviews') || '[]';
+      const list = JSON.parse(raw);
+      if (Array.isArray(list) && list.includes(scheduleId)) {
+        sessionStorage.setItem(
+          'consumed_paper_reviews',
+          JSON.stringify(list.filter((id: string) => id !== scheduleId))
+        );
+      }
+    } catch {}
   }
 
   private isConsumedLocally(scheduleId: string): boolean {

@@ -201,30 +201,34 @@ export function buildPaperReviewPayload(cfg: PaperReviewSettings): Record<string
         </mat-radio-group>
 
         <div *ngIf="settings.review_mode === 'scheduled'" class="review-schedule-fields">
-          <mat-form-field appearance="outline">
-            <mat-label>Review Start Date ({{ dateFormatPlaceholder }})</mat-label>
+          <mat-form-field appearance="outline" subscriptSizing="dynamic">
+            <mat-label>Start Date</mat-label>
             <input matInput [matDatepicker]="rStartPicker" [(ngModel)]="settings.reviewDate"
               [placeholder]="dateFormatPlaceholder" [disabled]="disabled" (ngModelChange)="emitChange()" />
             <mat-datepicker-toggle matSuffix [for]="rStartPicker" [disabled]="disabled"></mat-datepicker-toggle>
             <mat-datepicker #rStartPicker></mat-datepicker>
+            <mat-hint>{{ dateFormatPlaceholder }}</mat-hint>
           </mat-form-field>
 
-          <mat-form-field appearance="outline">
-            <mat-label>Review Start Time</mat-label>
+          <mat-form-field appearance="outline" subscriptSizing="dynamic">
+            <mat-label>Start Time</mat-label>
             <input matInput type="time" [(ngModel)]="settings.reviewTime" [disabled]="disabled" (ngModelChange)="emitChange()" />
+            <mat-hint>HH:MM</mat-hint>
           </mat-form-field>
 
-          <mat-form-field appearance="outline">
-            <mat-label>Review End Date ({{ dateFormatPlaceholder }})</mat-label>
+          <mat-form-field appearance="outline" subscriptSizing="dynamic">
+            <mat-label>End Date</mat-label>
             <input matInput [matDatepicker]="rEndPicker" [(ngModel)]="settings.reviewEndDate"
               [placeholder]="dateFormatPlaceholder" [disabled]="disabled" (ngModelChange)="emitChange()" />
             <mat-datepicker-toggle matSuffix [for]="rEndPicker" [disabled]="disabled"></mat-datepicker-toggle>
             <mat-datepicker #rEndPicker></mat-datepicker>
+            <mat-hint>{{ dateFormatPlaceholder }}</mat-hint>
           </mat-form-field>
 
-          <mat-form-field appearance="outline">
-            <mat-label>Review End Time</mat-label>
+          <mat-form-field appearance="outline" subscriptSizing="dynamic">
+            <mat-label>End Time</mat-label>
             <input matInput type="time" [(ngModel)]="settings.reviewEndTime" [disabled]="disabled" (ngModelChange)="emitChange()" />
+            <mat-hint>HH:MM</mat-hint>
           </mat-form-field>
         </div>
 
@@ -278,7 +282,11 @@ export function buildPaperReviewPayload(cfg: PaperReviewSettings): Record<string
       .review-schedule-fields {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 0.75rem;
+        gap: 0.875rem;
+        padding-top: 0.25rem;
+      }
+      .review-schedule-fields mat-form-field {
+        width: 100%;
       }
       .manual-review-hint {
         display: flex;

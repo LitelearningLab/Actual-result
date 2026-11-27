@@ -611,7 +611,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
 
   isManualReview(s: any): boolean {
     const mode = (s?.review_mode || '').toString().toLowerCase();
-    return mode === 'manual';
+    return mode === 'manual' || mode === 'no_review' || mode === '';
   }
 
   getReviewSummaryLabel(s: any): string {
@@ -619,7 +619,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     const multi = Boolean(s?.multiple_review) ? 'Multiple' : 'Single';
     if (mode === 'instant' || s?.instant_review) return `Instant (${multi})`;
     if (mode === 'scheduled') return `Scheduled (${multi})`;
-    if (mode === 'manual') return `${s?.manual_review_enabled ? 'Open' : 'Closed'} (${multi})`;
+    if (this.isManualReview(s)) return `${s?.manual_review_enabled ? 'Open' : 'Closed'} (${multi})`;
     return `Manual Closed (${multi})`;
   }
 
@@ -656,7 +656,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
 
   openReviewAccessDialog(row: any): void {
     const ref = this.dialog.open(PaperReviewAccessDialogComponent, {
-      width: '36rem',
+      width: '42rem',
       maxWidth: 'calc(100vw - 2rem)',
       data: { row },
       autoFocus: false,

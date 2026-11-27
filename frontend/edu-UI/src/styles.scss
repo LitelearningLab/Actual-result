@@ -1199,11 +1199,15 @@ button[mat-flat-button][color="primary"]:hover mat-icon {
   z-index: 100201 !important;
 }
 
+.cdk-overlay-connected-position-bounding-box {
+  z-index: 100202 !important;
+}
+
 .mat-mdc-snack-bar-container,
 .mat-snack-bar-container,
 .mat-mdc-tooltip,
 .mat-tooltip {
-  z-index: 100202 !important;
+  z-index: 100203 !important;
 }
 
 // Global Select Dropdown Status & Loading Styles
