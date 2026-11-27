@@ -952,8 +952,7 @@ export class UserExamComponent implements OnInit, AfterViewInit, OnDestroy {
                 ? 'PASS'
                 : 'FAIL',
           canReview: canReviewAttempt,
-          showReviewBtn:
-            !isInProgress && !isEvaluating && isAttEvaluated && canReviewAttempt,
+          showReviewBtn: !isInProgress && !isEvaluating && isAttEvaluated,
           canStart: false,
           canContinue: isInProgress && !isCompletedTab,
           isInProgress: isInProgress,
