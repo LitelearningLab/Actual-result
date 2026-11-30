@@ -95,6 +95,13 @@ export class ScheduledPaperTestComponent extends QuestionPaperComponent implemen
 
   override updateFilteredExams(): void {
     let list = (this.allExams || []).filter((e) => this.isPublishedSchedule(e));
+    if (this.selectedSubjects && this.selectedSubjects.length) {
+      const selectedSet = new Set(this.selectedSubjects.map((id) => String(id).trim()));
+      list = list.filter((e) => {
+        const sid = String(e?.subject_id || '').trim();
+        return sid ? selectedSet.has(sid) : false;
+      });
+    }
     const term = (this.filter || '').trim().toLowerCase();
     if (term) {
       list = list.filter(

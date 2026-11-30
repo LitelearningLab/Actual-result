@@ -103,6 +103,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
   instituteFilterSearch = '';
   departmentFilterSearch = '';
   teamFilterSearch = '';
+  subjectFilterSearch = '';
   instituteSearch = '';
   instituteSearchTerm = '';
   filter = '';
@@ -110,6 +111,8 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
   filterName: string = '';
   selectedDepartments: string[] = [];
   selectedTeams: string[] = [];
+  selectedSubjects: string[] = [];
+  subjects: Array<{ id: string; name: string }> = [];
   filterCreationDateAfter: Date | null = null;
   filterCreationDate: Date | null = null;
   filterActiveStatus: boolean | null = null;
@@ -422,6 +425,37 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
       this.selectedTeams = [];
     } else {
       this.selectedTeams = [...ids];
+    }
+  }
+
+  // --- Subject Multi-Select & Sorting ---
+  get filteredSubjectsForFilter(): Array<{ id: string; name: string }> {
+    const term = (this.subjectFilterSearch || '').trim().toLowerCase();
+    const list = (this.subjects || []).filter((s) => s && s.id && s.name);
+    const filtered = term
+      ? list.filter(
+          (s) => s.name.toLowerCase().includes(term) || this.selectedSubjects.includes(s.id)
+        )
+      : list;
+    return [...filtered].sort((a, b) => {
+      const aSel = this.selectedSubjects.includes(a.id);
+      const bSel = this.selectedSubjects.includes(b.id);
+      if (aSel !== bSel) return aSel ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  isAllSubjectsSelected(): boolean {
+    const ids = (this.filteredSubjectsForFilter || []).map((s) => s.id).filter(Boolean);
+    return ids.length > 0 && ids.every((id) => (this.selectedSubjects || []).includes(id));
+  }
+
+  toggleSelectAllSubjects() {
+    const ids = (this.filteredSubjectsForFilter || []).map((s) => s.id).filter(Boolean);
+    if (this.isAllSubjectsSelected()) {
+      this.selectedSubjects = [];
+    } else {
+      this.selectedSubjects = [...ids];
     }
   }
 
@@ -1928,6 +1962,8 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     if (!institutes.length) {
       this.departments = [];
       this.teams = [];
+      this.subjects = [];
+      this.selectedSubjects = [];
       return;
     }
 
@@ -1978,6 +2014,32 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
       },
       error: () => {
         this.teams = [];
+      },
+    });
+
+    // Fetch subjects for ALL selected institutes
+    const subjectRequests = institutes.map((id) =>
+      this.http.get<any>(`${API_BASE}/get-subject-list`, {
+        params: { institute_id: id, active_only: 'true' },
+      })
+    );
+    forkJoin(subjectRequests).subscribe({
+      next: (responses) => {
+        let combined: any[] = [];
+        responses.forEach((res) => {
+          const arr = Array.isArray(res) ? res : res?.data || [];
+          combined = combined.concat(arr);
+        });
+        const seen = new Set();
+        this.subjects = combined
+          .map((s: any) => ({
+            id: String(s.subject_id || s.id || ''),
+            name: s.subject_name || s.name || '',
+          }))
+          .filter((s) => s.id && s.name && !seen.has(s.id) && seen.add(s.id));
+      },
+      error: () => {
+        this.subjects = [];
       },
     });
   }
@@ -2351,14 +2413,11 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     const restoredReturnState = this.restoreTestsReturnState();
   }
 
+  private filtersDocClickCleanup: (() => void) | null = null;
+
   openFiltersOverlay() {
     if (!this.filtersBtn) return;
-    if (this.filtersOverlayRef) {
-      try {
-        this.filtersOverlayRef.dispose();
-      } catch (e) {}
-      this.filtersOverlayRef = null;
-    }
+    this.closeFiltersOverlay();
 
     const positionStrategy = this.overlay
       .position()
@@ -2382,9 +2441,38 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
 
     const portal = new TemplatePortal(this.filtersPanelTpl, this.vcr);
     this.filtersOverlayRef.attach(portal);
+
+    const onDocPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target) return;
+      if (this.filtersBtn?.nativeElement?.contains(target)) return;
+      if (target.closest('.cdk-overlay-pane')) return;
+
+      const panelEl = this.filtersOverlayRef?.overlayElement?.querySelector('.filters-panel') as HTMLElement | null;
+      if (!panelEl) return;
+
+      const rect = panelEl.getBoundingClientRect();
+      const clickedInsidePanel =
+        ev.clientX >= rect.left &&
+        ev.clientX <= rect.right &&
+        ev.clientY >= rect.top &&
+        ev.clientY <= rect.bottom;
+
+      if (!clickedInsidePanel) {
+        setTimeout(() => this.closeFiltersOverlay());
+      }
+    };
+
+    document.addEventListener('pointerdown', onDocPointerDown, true);
+    this.filtersDocClickCleanup = () =>
+      document.removeEventListener('pointerdown', onDocPointerDown, true);
   }
 
   closeFiltersOverlay() {
+    if (this.filtersDocClickCleanup) {
+      this.filtersDocClickCleanup();
+      this.filtersDocClickCleanup = null;
+    }
     if (this.filtersOverlayRef) {
       try {
         this.filtersOverlayRef.dispose();
@@ -2542,6 +2630,13 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
         removable: true,
       })
     );
+    (this.selectedSubjects || []).forEach((id) =>
+      chips.push({
+        key: `subject:${id}`,
+        label: `Subject: ${this.getSelectedName(this.subjects, id)}`,
+        removable: true,
+      })
+    );
     if (this.filterCreationDateAfter)
       chips.push({
         key: 'created_after',
@@ -2616,6 +2711,10 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     else if (key.startsWith('team:'))
       this.selectedTeams = this.selectedTeams.filter(
         (id) => String(id) !== key.substring('team:'.length)
+      );
+    else if (key.startsWith('subject:'))
+      this.selectedSubjects = this.selectedSubjects.filter(
+        (id) => String(id) !== key.substring('subject:'.length)
       );
     else if (key === 'created_after') this.filterCreationDateAfter = null;
     else if (key === 'created_before') this.filterCreationDate = null;
@@ -3318,6 +3417,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
       this.filterSector ||
       (this.selectedDepartments && this.selectedDepartments.length) ||
       (this.selectedTeams && this.selectedTeams.length) ||
+      (this.selectedSubjects && this.selectedSubjects.length) ||
       this.filterCreationDateAfter ||
       this.filterCreationDate ||
       this.filterActiveStatus !== null ||
@@ -3354,6 +3454,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
                 // load dependent lists scoped to the institute
                 this.loadDepartments(this.selectedInstitute);
                 this.loadTeams(this.selectedInstitute);
+                this.loadSubjects(this.selectedInstitute);
                 this.loadExamsFromReturnState();
                 return;
               }
@@ -3378,6 +3479,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
                   // load dependent lists scoped to the institute
                   this.loadDepartments(this.selectedInstitute);
                   this.loadTeams(this.selectedInstitute);
+                  this.loadSubjects(this.selectedInstitute);
                   this.loadExamsForInstitute(this.selectedInstitute);
                 }
               }
@@ -3452,6 +3554,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     this.instituteFilterSearch = '';
     this.departmentFilterSearch = '';
     this.teamFilterSearch = '';
+    this.subjectFilterSearch = '';
     this.filterName = '';
     this.testSearch = '';
     this.testSearchTerm = '';
@@ -3471,6 +3574,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     this.filterCityOptions = [];
     this.selectedDepartments = [];
     this.selectedTeams = [];
+    this.selectedSubjects = [];
     this.filterCreationDateAfter = null;
     this.filterCreationDate = null;
     this.filterActiveStatus = null;
@@ -3560,7 +3664,11 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     const url = params.length ? `${base}?${params.join('&')}` : base;
 
     const schedInst = id || this.selectedInstitute || '';
-    const schedUrl = `${API_BASE}/get-paper-schedules?summary_only=1${schedInst ? '&institute_id=' + encodeURIComponent(schedInst) : ''}`;
+    const subjParam =
+      this.selectedSubjects && this.selectedSubjects.length
+        ? `&subject_id=${encodeURIComponent(this.selectedSubjects.join(','))}`
+        : '';
+    const schedUrl = `${API_BASE}/get-paper-schedules?summary_only=1${schedInst ? '&institute_id=' + encodeURIComponent(schedInst) : ''}${subjParam}`;
 
     forkJoin({
       examsRes: this.http.get<any>(url).pipe(
@@ -3665,6 +3773,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     if (this.selectedInstitute) {
       this.loadDepartments(this.selectedInstitute);
       this.loadTeams(this.selectedInstitute);
+      this.loadSubjects(this.selectedInstitute);
     }
   }
 
@@ -3682,12 +3791,15 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     if (this.selectedInstitute) {
       this.loadDepartments(this.selectedInstitute);
       this.loadTeams(this.selectedInstitute);
+      this.loadSubjects(this.selectedInstitute);
     } else {
       // clear dependent lists
       this.departments = [];
       this.teams = [];
+      this.subjects = [];
       this.selectedDepartments = [];
       this.selectedTeams = [];
+      this.selectedSubjects = [];
     }
   }
 
@@ -3735,6 +3847,29 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
       error: (err) => {
         console.warn('Failed to load teams', err);
         this.teams = [];
+      },
+    });
+  }
+
+  loadSubjects(instId?: string) {
+    if (!instId) {
+      this.subjects = [];
+      return;
+    }
+    const url = `${API_BASE}/get-subject-list`;
+    this.http.get<any>(url, { params: { institute_id: instId, active_only: 'true' } }).subscribe({
+      next: (res) => {
+        const arr = Array.isArray(res) ? res : res && Array.isArray(res.data) ? res.data : [];
+        this.subjects = arr
+          .map((s: any) => ({
+            id: String(s.subject_id || s.id || ''),
+            name: s.subject_name || s.name || '',
+          }))
+          .filter((s: { id: string; name: string }) => !!s.id && !!s.name);
+      },
+      error: (err) => {
+        console.warn('Failed to load subjects', err);
+        this.subjects = [];
       },
     });
   }
@@ -3809,6 +3944,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
           selectedSectors: this.selectedSectors || [],
           selectedDepartments: this.selectedDepartments || [],
           selectedTeams: this.selectedTeams || [],
+          selectedSubjects: this.selectedSubjects || [],
           filterCreationDateAfter: this.filterCreationDateAfter
             ? this.filterCreationDateAfter.toISOString()
             : null,
@@ -3866,6 +4002,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
         ? state.selectedDepartments
         : [];
       this.selectedTeams = Array.isArray(state?.selectedTeams) ? state.selectedTeams : [];
+      this.selectedSubjects = Array.isArray(state?.selectedSubjects) ? state.selectedSubjects : [];
       this.filterCreationDateAfter = state?.filterCreationDateAfter
         ? new Date(state.filterCreationDateAfter)
         : null;
@@ -3890,6 +4027,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
       } else if (this.selectedInstitute) {
         this.loadDepartments(this.selectedInstitute);
         this.loadTeams(this.selectedInstitute);
+        this.loadSubjects(this.selectedInstitute);
       }
 
       if (this.selectedCountries.length || this.filterCountry) {
@@ -3918,6 +4056,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     this.teams = [];
     this.selectedDepartments = [];
     this.selectedTeams = [];
+    this.selectedSubjects = [];
     this.filter = '';
     this.dataSource.filter = '';
     this.filterName = '';
@@ -3942,6 +4081,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     } catch (e) {}
     this.loadDepartments(instituteId);
     this.loadTeams(instituteId);
+    this.loadSubjects(instituteId);
     this.syncInstituteSearch();
   }
 
@@ -3961,6 +4101,7 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     this.teams = [];
     this.selectedDepartments = [];
     this.selectedTeams = [];
+    this.selectedSubjects = [];
     this.filter = '';
     this.dataSource.filter = '';
     this.filterName = '';

@@ -239,6 +239,33 @@
                         </mat-form-field>
                     </div>
 
+                    <!-- Row: Subjects -->
+                    <div class="filter-col-full">
+                        <mat-form-field appearance="outline" class="filter-item">
+                            <mat-label>Subjects</mat-label>
+                            <mat-select multiple [(ngModel)]="selectedSubjects"
+                                [disabled]="isSuperAdmin && !selectedInstitutes.length && !selectedInstitute"
+                                placeholder="Select subjects">
+                                <mat-option class="select-search-option" (click)="$event.stopPropagation()">
+                                    <input matInput class="select-search-input" placeholder="Search subject"
+                                        [(ngModel)]="subjectFilterSearch" [ngModelOptions]="{ standalone: true }"
+                                        (click)="$event.stopPropagation()" (keydown)="stopFilterSearchEvent($event)"
+                                        (keyup)="stopFilterSearchEvent($event)"
+                                        (input)="stopFilterSearchEvent($event)" />
+                                </mat-option>
+                                <mat-option class="select-all-option" *ngIf="filteredSubjectsForFilter.length && !subjectFilterSearch?.trim()"
+                                    (click)="toggleSelectAllSubjects()">
+                                    <mat-icon class="select-all-checkbox-icon" [style.color]="isAllSubjectsSelected() ? '#2563eb' : '#64748b'">
+                                        {{ isAllSubjectsSelected() ? 'check_box' : 'check_box_outline_blank' }}
+                                    </mat-icon>
+                                    <strong>Select All</strong>
+                                </mat-option>
+                                <mat-option *ngFor="let s of filteredSubjectsForFilter"
+                                    [value]="s.id">{{s.name}}</mat-option>
+                            </mat-select>
+                        </mat-form-field>
+                    </div>
+
                     <!-- Full Width Row: Created Date -->
                     <div class="filter-col-full">
                         <mat-form-field appearance="outline" class="filter-item date-range-field"

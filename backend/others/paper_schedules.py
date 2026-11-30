@@ -348,6 +348,20 @@ def get_paper_schedules(request, current_user=None):
                     )
                 )
 
+        subj_arg = args.get("subject_id")
+        if subj_arg:
+            subj_ids = [s.strip() for s in str(subj_arg).split(",") if s.strip()]
+            if subj_ids:
+                matching_exam_ids = [
+                    str(eid)
+                    for (eid,) in session.query(Exam.exam_id)
+                    .filter(func.cast(Exam.subject_id, String).in_(subj_ids))
+                    .all()
+                ]
+                if not matching_exam_ids:
+                    return {"status": True, "data": []}, 200
+                filter_conds.append(func.cast(PaperSchedule.exam_id, String).in_(matching_exam_ids))
+
         schedules = session.query(PaperSchedule).filter(*filter_conds).order_by(PaperSchedule.created_date.desc()).all()
 
         # Fast summary path for listing Published Question Papers table
