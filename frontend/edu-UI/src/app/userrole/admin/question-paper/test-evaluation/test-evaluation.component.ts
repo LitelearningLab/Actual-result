@@ -431,6 +431,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   }
 
   private bulkEvalEventSource?: EventSource;
+  private singleEvalEventSource?: EventSource;
 
   constructor(
     private http: HttpClient,
@@ -596,6 +597,10 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     if (this.bulkEvalEventSource) {
       this.bulkEvalEventSource.close();
       this.bulkEvalEventSource = undefined;
+    }
+    if (this.singleEvalEventSource) {
+      this.singleEvalEventSource.close();
+      this.singleEvalEventSource = undefined;
     }
     if (this.evalProgressInterval) {
       clearInterval(this.evalProgressInterval);
@@ -3159,29 +3164,93 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       clearInterval(this.evalProgressInterval);
       this.evalProgressInterval = null;
     }
+    if (this.singleEvalEventSource) {
+      this.singleEvalEventSource.close();
+      this.singleEvalEventSource = undefined;
+    }
 
-    // Dynamic pacing across questions during the upload & AI evaluation HTTP call
-    let currentActiveIdx = 0;
-    this.evalProgressInterval = setInterval(() => {
-      if (!this.isUploading) {
-        clearInterval(this.evalProgressInterval);
-        return;
+    const handleSingleEvalSuccess = (res: any) => {
+      if (this.singleEvalEventSource) {
+        this.singleEvalEventSource.close();
+        this.singleEvalEventSource = undefined;
       }
-      if (currentActiveIdx < totalQ - 1) {
-        // Mark previous as evaluated
-        this.evalQuestionList[currentActiveIdx].status = 'Evaluated';
-        currentActiveIdx++;
-        // Mark current as evaluating
-        this.evalQuestionList[currentActiveIdx].status = 'Evaluating';
-        this.evalProgressCompleted = currentActiveIdx;
-        this.evalProgressPercent = Math.min(95, Math.round((this.evalProgressCompleted / totalQ) * 100));
+      this.evalProgressCompleted = this.evalProgressTotal;
+      this.evalProgressPercent = 100;
+      this.evalQuestionList.forEach(q => q.status = 'Evaluated');
+      this.cdr.detectChanges();
+
+      setTimeout(() => {
+        this.isUploading = false;
+        notify(res?.statusMessage || 'Answer sheet uploaded successfully.', 'success');
         if (targetStudent) {
-          targetStudent.completedQuestions = this.evalProgressCompleted;
-          targetStudent.totalQuestions = totalQ;
+          const pagesCount = res.data?.total_pages || res.data?.pages?.length || 1;
+          targetStudent.pagesInfo = `${pagesCount} of ${pagesCount} pages`;
+          targetStudent.missingPagesWarning = undefined;
+          targetStudent.isEvaluating = false;
+          targetStudent.isQueued = false;
+          targetStudent.status = 'AI Evaluated';
+          if (res.data?.marks) {
+            targetStudent.marks = res.data.marks;
+          }
+          const totalMarksVal = parseFloat(String(this.testDetails?.totalMarks || '').replace(/[^\d.]/g, '')) || 0;
+          const passMarkVal = this.effectivePassMark;
+          const scoreVal = parseFloat(String(targetStudent.marks).split('/')[0]);
+          if (!isNaN(scoreVal) && totalMarksVal > 0) {
+            const studentPct = (scoreVal / totalMarksVal) * 100;
+            targetStudent.result = studentPct >= passMarkVal ? 'Pass' : 'Fail';
+          }
+          targetStudent.matchedFile = undefined;
+          targetStudent.isUploaded = true;
+          targetStudent.actionText = 'Review';
+          targetStudent.actionClass = 'btn-solid-blue';
+
+          const currentExam = this.allPublishedExams.find(e => e.exam_id === examId);
+          if (currentExam && Array.isArray(currentExam.assigned_users)) {
+            const u = currentExam.assigned_users.find((au: any) => String(au.user_id) === String(userId));
+            if (u) {
+              u.pages_count = pagesCount;
+              u.evaluation_status = 'AI Evaluated';
+              u.status = 'AI Evaluated';
+              u.score = res.data?.score != null ? res.data.score : u.score;
+              u.marks_awarded = res.data?.score != null ? res.data.score : u.marks_awarded;
+              u.percentage = res.data?.percentage != null ? res.data.percentage : u.percentage;
+            }
+          }
+
+          this.recalculateKpiTotals();
+          this.filterStudents();
+          this.cdr.detectChanges();
         }
-        this.cdr.detectChanges();
+        this.closeAttachModal();
+        if (targetStudent) {
+          this.openStudentEvaluation(targetStudent);
+        } else if (this.currentView === 'evaluate' && this.evaluatingStudent?.user_id === userId) {
+          this.loadEvaluationDetails(examId, userId);
+        }
+      }, 600);
+    };
+
+    const handleSingleEvalFailure = (msg: string, rawErr?: any) => {
+      if (this.singleEvalEventSource) {
+        this.singleEvalEventSource.close();
+        this.singleEvalEventSource = undefined;
       }
-    }, 2800);
+      this.isUploading = false;
+      if (targetStudent) {
+        targetStudent.isEvaluating = false;
+        targetStudent.isQueued = false;
+        targetStudent.status = 'Failed';
+        targetStudent.actionText = 'Retry';
+        targetStudent.actionClass = 'btn-retry-danger';
+        targetStudent.failureReason = this.formatFailureReason(msg);
+      }
+      const activeQ = this.evalQuestionList.find(q => q.status === 'Evaluating');
+      if (activeQ) activeQ.status = 'Failed';
+      this.cdr.detectChanges();
+      if (!rawErr || !this.aiCreditAlert.handleAiError(rawErr, 'Paper Evaluation')) {
+        notify(msg || 'Failed to upload answer sheet.', 'error');
+      }
+    };
 
     const formData = new FormData();
     formData.append('exam_id', examId);
@@ -3197,110 +3266,94 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       formData.append('file', this.uploadedRawFiles[i]);
     }
 
-    this.http.post<any>(`${API_BASE}/test-evaluation/upload-answer-sheet`, formData).subscribe({
+    this.http.post<any>(`${API_BASE}/test-evaluation/upload-answer-sheet-async`, formData).subscribe({
       next: (res) => {
-        if (this.evalProgressInterval) {
-          clearInterval(this.evalProgressInterval);
-          this.evalProgressInterval = null;
+        if (!res || !res.status || !res.job_id) {
+          handleSingleEvalFailure(res?.statusMessage || 'Failed to start AI evaluation.');
+          return;
         }
 
-        if (res && res.status) {
-          // Complete all questions to 100% Evaluated
-          this.evalProgressCompleted = totalQ;
-          this.evalProgressPercent = 100;
-          this.evalQuestionList.forEach(q => q.status = 'Evaluated');
-          this.cdr.detectChanges();
+        const token = sessionStorage.getItem('token') || '';
+        const streamUrl = `${API_BASE}/test-evaluation/single-eval-stream/${res.job_id}?token=${encodeURIComponent(token)}`;
+        const es = new EventSource(streamUrl);
+        this.singleEvalEventSource = es;
 
-          setTimeout(() => {
-            this.isUploading = false;
-            notify(res.statusMessage || 'Answer sheet uploaded successfully.', 'success');
+        es.addEventListener('questions_detected', (e: any) => {
+          try {
+            const data = JSON.parse(e.data);
+            const qNums: number[] = Array.isArray(data.question_numbers) && data.question_numbers.length > 0
+              ? data.question_numbers
+              : Array.from({ length: data.total_questions || totalQ }, (_, i) => i + 1);
+            this.evalProgressTotal = qNums.length;
+            this.evalProgressCompleted = 0;
+            this.evalProgressPercent = 0;
+            this.evalQuestionList = qNums.map((qn, idx) => ({
+              number: qn,
+              status: (idx === 0 ? 'Evaluating' : 'Waiting') as 'Evaluated' | 'Evaluating' | 'Waiting' | 'Failed'
+            }));
             if (targetStudent) {
-              const pagesCount = res.data?.total_pages || res.data?.pages?.length || 1;
-              targetStudent.pagesInfo = `${pagesCount} of ${pagesCount} pages`;
-              targetStudent.missingPagesWarning = undefined;
-              targetStudent.isEvaluating = false;
-              targetStudent.isQueued = false;
-              targetStudent.status = 'AI Evaluated';
-              if (res.data?.marks) {
-                targetStudent.marks = res.data.marks;
-              }
-              const totalMarksVal = parseFloat(String(this.testDetails?.totalMarks || '').replace(/[^\d.]/g, '')) || 0;
-              const passMarkVal = this.effectivePassMark;
-              const scoreVal = parseFloat(String(targetStudent.marks).split('/')[0]);
-              if (!isNaN(scoreVal) && totalMarksVal > 0) {
-                const studentPct = (scoreVal / totalMarksVal) * 100;
-                targetStudent.result = studentPct >= passMarkVal ? 'Pass' : 'Fail';
-              }
-              targetStudent.matchedFile = undefined;
-              targetStudent.isUploaded = true;
-              targetStudent.actionText = 'Review';
-              targetStudent.actionClass = 'btn-solid-blue';
-
-              // Instantly sync in-memory cache in allPublishedExams so table never lags or shows stale data
-              const currentExam = this.allPublishedExams.find(e => e.exam_id === examId);
-              if (currentExam && Array.isArray(currentExam.assigned_users)) {
-                const u = currentExam.assigned_users.find((au: any) => String(au.user_id) === String(userId));
-                if (u) {
-                  u.pages_count = pagesCount;
-                  u.evaluation_status = 'AI Evaluated';
-                  u.status = 'AI Evaluated';
-                  u.score = res.data?.score != null ? res.data.score : u.score;
-                  u.marks_awarded = res.data?.score != null ? res.data.score : u.marks_awarded;
-                  u.percentage = res.data?.percentage != null ? res.data.percentage : u.percentage;
-                }
-              }
-
-              this.recalculateKpiTotals();
-              this.filterStudents();
-              this.cdr.detectChanges();
+              targetStudent.completedQuestions = 0;
+              targetStudent.totalQuestions = qNums.length;
             }
-            this.closeAttachModal();
+            this.cdr.detectChanges();
+          } catch { }
+        });
+
+        es.addEventListener('question_ai_evaluated', (e: any) => {
+          try {
+            const data = JSON.parse(e.data);
+            const qNum = Number(data.question_number);
+            const item = this.evalQuestionList.find(q => q.number === qNum);
+            if (item) {
+              item.status = 'Evaluated';
+            }
+            const nextWaiting = this.evalQuestionList.find(q => q.status === 'Waiting');
+            if (nextWaiting && !this.evalQuestionList.some(q => q.status === 'Evaluating')) {
+              nextWaiting.status = 'Evaluating';
+            } else if (item && nextWaiting) {
+              nextWaiting.status = 'Evaluating';
+            }
+            const evaluatedCount = this.evalQuestionList.filter(q => q.status === 'Evaluated').length;
+            const totalCount = this.evalQuestionList.length || this.evalProgressTotal || 1;
+            this.evalProgressTotal = totalCount;
+            this.evalProgressCompleted = evaluatedCount;
+            this.evalProgressPercent = Math.min(98, Math.round((evaluatedCount / totalCount) * 100));
             if (targetStudent) {
-              this.openStudentEvaluation(targetStudent);
-            } else if (this.currentView === 'evaluate' && this.evaluatingStudent?.user_id === userId) {
-              this.loadEvaluationDetails(examId, userId);
+              targetStudent.completedQuestions = evaluatedCount;
+              targetStudent.totalQuestions = totalCount;
             }
-          }, 600);
-        } else {
-          this.isUploading = false;
-          if (targetStudent) {
-            targetStudent.isEvaluating = false;
-            targetStudent.isQueued = false;
-            targetStudent.status = 'Failed';
-            targetStudent.actionText = 'Retry';
-            targetStudent.actionClass = 'btn-retry-danger';
-            targetStudent.failureReason = this.formatFailureReason(res?.statusMessage);
+            this.cdr.detectChanges();
+          } catch { }
+        });
+
+        es.addEventListener('completed', (e: any) => {
+          try {
+            const data = JSON.parse(e.data);
+            handleSingleEvalSuccess(data);
+          } catch {
+            handleSingleEvalSuccess({ status: true, statusMessage: 'Answer sheet evaluated successfully.' });
           }
-          // Flag current evaluating question as Failed
-          const activeQ = this.evalQuestionList.find(q => q.status === 'Evaluating');
-          if (activeQ) activeQ.status = 'Failed';
-          this.cdr.detectChanges();
-          notify(res?.statusMessage || 'Failed to upload answer sheet.', 'error');
-        }
+        });
+
+        es.addEventListener('eval_error', (e: any) => {
+          let errMsg = 'AI evaluation failed. Please retry.';
+          try {
+            const data = JSON.parse(e.data);
+            errMsg = data?.statusMessage || errMsg;
+          } catch { }
+          handleSingleEvalFailure(errMsg);
+        });
+
+        es.onerror = () => {
+          if (this.isUploading && this.singleEvalEventSource) {
+            handleSingleEvalFailure('Lost connection to AI evaluation stream. Please retry.');
+          }
+        };
       },
       error: (err) => {
-        if (this.evalProgressInterval) {
-          clearInterval(this.evalProgressInterval);
-          this.evalProgressInterval = null;
-        }
-        this.isUploading = false;
-        if (targetStudent) {
-          targetStudent.isEvaluating = false;
-          targetStudent.isQueued = false;
-          targetStudent.status = 'Failed';
-          targetStudent.actionText = 'Retry';
-          targetStudent.actionClass = 'btn-retry-danger';
-          targetStudent.failureReason = this.formatFailureReason(
-            err?.error?.statusMessage || err?.error?.message || err?.error?.error
-          );
-        }
-        const activeQ = this.evalQuestionList.find(q => q.status === 'Evaluating');
-        if (activeQ) activeQ.status = 'Failed';
-        this.cdr.detectChanges();
         console.error('Error uploading answer sheet:', err);
-        if (!this.aiCreditAlert.handleAiError(err, 'Paper Evaluation')) {
-          notify(err?.error?.statusMessage || err?.error?.message || err?.error?.error || 'Error uploading answer sheet. Please retry.', 'error');
-        }
+        const errMsg = err?.error?.statusMessage || err?.error?.message || err?.error?.error || 'Error uploading answer sheet. Please retry.';
+        handleSingleEvalFailure(errMsg, err);
       }
     });
   }
@@ -4537,6 +4590,10 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       this.bulkEvalEventSource.close();
       this.bulkEvalEventSource = undefined;
     }
+    if (this.singleEvalEventSource) {
+      this.singleEvalEventSource.close();
+      this.singleEvalEventSource = undefined;
+    }
     if (this.evalProgressInterval) {
       clearInterval(this.evalProgressInterval);
       this.evalProgressInterval = null;
@@ -5152,6 +5209,10 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     if (this.bulkEvalEventSource) {
       this.bulkEvalEventSource.close();
       this.bulkEvalEventSource = undefined;
+    }
+    if (this.singleEvalEventSource) {
+      this.singleEvalEventSource.close();
+      this.singleEvalEventSource = undefined;
     }
     if (this.evalProgressInterval) {
       clearInterval(this.evalProgressInterval);

@@ -8,6 +8,17 @@ import httpx
 from dotenv import dotenv_values
 
 
+class _StreamResponse:
+    """Minimal Response-compatible wrapper for assembled streamed chat completions."""
+
+    def __init__(self, status_code, data):
+        self.status_code = status_code
+        self._data = data
+
+    def json(self):
+        return self._data
+
+
 class _ErrorResponse:
     def __init__(self, status_code, message, code=None):
         self.status_code = status_code
@@ -80,6 +91,8 @@ class openai_client:
         exam_id=None,
         schedule_id=None,
         test_type=None,
+        stream: bool = False,
+        on_text_chunk=None,
     ):
         if not self.api_key:
             return _ErrorResponse(
@@ -123,15 +136,78 @@ class openai_client:
         }
         if response_format:
             payload["response_format"] = response_format
+        if stream:
+            payload["stream"] = True
+            payload["stream_options"] = {"include_usage": True}
 
         t_http_start = time.perf_counter()
         try:
-            response = httpx.post(
-                self.url,
-                headers=self.headers,
-                json=payload,
-                timeout=timeout,
-            )
+            if not stream:
+                response = httpx.post(
+                    self.url,
+                    headers=self.headers,
+                    json=payload,
+                    timeout=timeout,
+                )
+            else:
+                collected_parts = []
+                usage_data = {}
+                resp_model = model
+                with httpx.stream(
+                    "POST",
+                    self.url,
+                    headers=self.headers,
+                    json=payload,
+                    timeout=timeout,
+                ) as stream_resp:
+                    if stream_resp.status_code != 200:
+                        err_body = stream_resp.read().decode("utf-8", errors="ignore")
+                        err_msg = f"OpenAI API error ({stream_resp.status_code})"
+                        try:
+                            err_json = json.loads(err_body)
+                            raw_err = err_json.get("error", err_msg)
+                            err_msg = str(raw_err.get("message") or raw_err) if isinstance(raw_err, dict) else str(raw_err)
+                        except Exception:
+                            if err_body:
+                                err_msg = err_body[:300]
+                        response = _ErrorResponse(stream_resp.status_code, err_msg)
+                    else:
+                        for raw_line in stream_resp.iter_lines():
+                            if not raw_line:
+                                continue
+                            line = raw_line.strip()
+                            if not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                chunk = json.loads(data_str)
+                            except Exception:
+                                continue
+                            if chunk.get("model"):
+                                resp_model = chunk["model"]
+                            if chunk.get("usage"):
+                                usage_data = chunk["usage"]
+                            choices = chunk.get("choices") or []
+                            if choices:
+                                delta = choices[0].get("delta") or {}
+                                content_piece = delta.get("content")
+                                if content_piece:
+                                    collected_parts.append(content_piece)
+                                    if on_text_chunk:
+                                        try:
+                                            on_text_chunk(content_piece)
+                                        except Exception:
+                                            pass
+                        response = _StreamResponse(
+                            200,
+                            {
+                                "model": resp_model,
+                                "usage": usage_data,
+                                "choices": [{"message": {"content": "".join(collected_parts)}}],
+                            },
+                        )
         except httpx.ReadTimeout:
             response = _ErrorResponse(504, "OpenAI request timed out")
         except httpx.RequestError as exc:
@@ -1050,6 +1126,67 @@ OUTPUT ONLY THIS JSON:
         }
 
 
+class _IncrementalEvaluationsExtractor:
+    """Incrementally extracts completed JSON objects from the streamed 'evaluations' array."""
+
+    def __init__(self, on_item):
+        self.on_item = on_item
+        self._buf = ""
+        self._in_array = False
+        self._done = False
+        self._depth = 0
+        self._in_string = False
+        self._escape = False
+        self._obj_start = -1
+        self._scan_pos = 0
+
+    def feed(self, chunk):
+        if self._done or not chunk:
+            return
+        self._buf += chunk
+
+        if not self._in_array:
+            m = re.search(r'"evaluations"\s*:\s*\[', self._buf)
+            if not m:
+                return
+            self._in_array = True
+            self._scan_pos = m.end()
+
+        n = len(self._buf)
+        while self._scan_pos < n:
+            ch = self._buf[self._scan_pos]
+            if self._in_string:
+                if self._escape:
+                    self._escape = False
+                elif ch == "\\":
+                    self._escape = True
+                elif ch == '"':
+                    self._in_string = False
+            else:
+                if ch == '"':
+                    self._in_string = True
+                elif ch == "{":
+                    if self._depth == 0:
+                        self._obj_start = self._scan_pos
+                    self._depth += 1
+                elif ch == "}":
+                    if self._depth > 0:
+                        self._depth -= 1
+                        if self._depth == 0 and self._obj_start != -1:
+                            raw_obj = self._buf[self._obj_start : self._scan_pos + 1]
+                            self._obj_start = -1
+                            try:
+                                parsed_obj = json.loads(raw_obj, strict=False)
+                                if isinstance(parsed_obj, dict) and self.on_item:
+                                    self.on_item(parsed_obj)
+                            except Exception:
+                                pass
+                elif ch == "]" and self._depth == 0:
+                    self._done = True
+                    break
+            self._scan_pos += 1
+
+
 def vision_evaluate_answersheet(
     api_client,
     exam_rubric,
@@ -1061,7 +1198,8 @@ def vision_evaluate_answersheet(
     endpoint="/test-evaluation/upload-answer-sheet",
     exam_id=None,
     schedule_id=None,
-    test_type="paper"
+    test_type="paper",
+    on_question_evaluated=None,
 ):
     """
     Evaluates student handwritten answer sheet page images directly using OpenAI Vision API.
@@ -1334,6 +1472,7 @@ OUTPUT JSON STRUCTURE:
     t_vision_eval_start = time.perf_counter()
     try:
         effective_exam_id = exam_id or (exam_rubric.get("exam_id") if isinstance(exam_rubric, dict) else None)
+        extractor = _IncrementalEvaluationsExtractor(on_question_evaluated) if on_question_evaluated else None
         response = api_client.chat_completion(
             system_message=system_prompt,
             InputData=user_content,
@@ -1348,7 +1487,9 @@ OUTPUT JSON STRUCTURE:
             endpoint=endpoint or "/test-evaluation/upload-answer-sheet",
             exam_id=effective_exam_id,
             schedule_id=schedule_id,
-            test_type=test_type or "paper"
+            test_type=test_type or "paper",
+            stream=bool(extractor),
+            on_text_chunk=extractor.feed if extractor else None,
         )
 
         if not response or getattr(response, "status_code", None) != 200:

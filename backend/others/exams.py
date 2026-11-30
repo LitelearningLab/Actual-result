@@ -6242,11 +6242,49 @@ def process_single_student_answer_sheet(
                         "is_math": is_math_exam,
                         "sections": eval_sections,
                     }
+                    eval_target_q_nums = [
+                        int(q.get("question_number"))
+                        for sec in eval_sections
+                        for q in sec.get("questions", [])
+                        if q.get("question_number") is not None
+                    ]
+                    if on_progress:
+                        try:
+                            on_progress("questions_detected", {
+                                "user_id": str(user_id),
+                                "total_questions": len(eval_target_q_nums) or len(all_exam_q_nums),
+                                "question_numbers": eval_target_q_nums or all_exam_q_nums,
+                                "detected_questions": sorted(detected_q_nums_set),
+                            })
+                        except Exception:
+                            pass
+
+                    ai_stream_completed = {"count": 0}
+                    ai_stream_total = len(eval_target_q_nums) or len(all_exam_q_nums) or 1
+
+                    def _on_ai_question_done(ev_obj):
+                        if not on_progress or not isinstance(ev_obj, dict):
+                            return
+                        qid_val = str(ev_obj.get("question_id") or "")
+                        q_num_val = ev_obj.get("question_number") or exam_q_num_by_qid.get(qid_val)
+                        ai_stream_completed["count"] += 1
+                        try:
+                            on_progress("question_ai_evaluated", {
+                                "user_id": str(user_id),
+                                "question_id": qid_val,
+                                "question_number": q_num_val,
+                                "completed": ai_stream_completed["count"],
+                                "total": ai_stream_total,
+                            })
+                        except Exception:
+                            pass
+
                     ai_eval_result = vision_evaluate_answersheet(
                         client, eval_rubric, ai_page_inputs,
                         timeout=paper_eval_timeout,
                         institute_id=auth_inst_id, feature_name="Paper Evaluation", endpoint="/test-evaluation/upload-answer-sheet",
-                        exam_id=eff_exam_id, schedule_id=eff_sched_id, test_type="paper"
+                        exam_id=eff_exam_id, schedule_id=eff_sched_id, test_type="paper",
+                        on_question_evaluated=_on_ai_question_done if on_progress else None,
                     )
                     if not ai_eval_result or not ai_eval_result.get("status"):
                         raw_eval_err = (ai_eval_result or {}).get("error") or "AI evaluation failed."
@@ -6770,6 +6808,142 @@ def upload_answer_sheet(request, current_user=None):
         schedule_id=schedule_id,
         institute_id=target_inst
     )
+
+
+_single_eval_jobs = {}
+_single_eval_lock = None
+
+
+def _get_single_eval_lock():
+    global _single_eval_lock
+    if _single_eval_lock is None:
+        import threading
+        _single_eval_lock = threading.Lock()
+    return _single_eval_lock
+
+
+def start_single_answer_sheet_job(request, current_user=None):
+    """Starts single-student PDF evaluation in a background thread and returns a job_id for SSE streaming."""
+    import uuid
+    import queue
+    import threading
+    import time
+
+    exam_id = request.form.get("exam_id")
+    schedule_id = request.form.get("schedule_id") or exam_id
+    user_id = request.form.get("user_id")
+    replace = request.form.get("replace", "true").lower() in ("true", "1")
+
+    if not exam_id or not user_id:
+        return {"statusMessage": "exam_id and user_id are required", "status": False}, 400
+
+    if "file" not in request.files and "files" not in request.files:
+        return {"statusMessage": "No file uploaded in request", "status": False}, 400
+
+    files = request.files.getlist("file") or request.files.getlist("files")
+    if not files or len(files) == 0:
+        return {"statusMessage": "No files found in upload", "status": False}, 400
+
+    file_items = [(f.filename, f.read()) for f in files if f.filename]
+    target_inst = (request.form.get("institute_id") or "").strip() or None
+
+    job_id = str(uuid.uuid4())
+    job_state = {
+        "history": [],
+        "subscribers": [],
+        "done": False,
+        "created_at": time.time(),
+    }
+
+    lock = _get_single_eval_lock()
+    with lock:
+        # Prune finished jobs older than 15 minutes
+        cutoff = time.time() - 900
+        stale = [k for k, v in _single_eval_jobs.items() if v.get("done") and v.get("created_at", 0) < cutoff]
+        for k in stale:
+            _single_eval_jobs.pop(k, None)
+        _single_eval_jobs[job_id] = job_state
+
+    def _emit(event_name, payload):
+        item = (event_name, payload)
+        with lock:
+            job_state["history"].append(item)
+            for q in list(job_state["subscribers"]):
+                q.put(item)
+
+    def _worker():
+        try:
+            _emit("stage", {"stage": "uploading", "message": "Rasterizing PDF and preparing pages..."})
+            res_data, status_code = process_single_student_answer_sheet(
+                exam_id=exam_id,
+                user_id=user_id,
+                file_items=file_items,
+                replace=replace,
+                current_user=current_user,
+                on_progress=_emit,
+                schedule_id=schedule_id,
+                institute_id=target_inst,
+            )
+            if status_code == 200 and res_data and res_data.get("status"):
+                _emit("completed", res_data)
+            else:
+                _emit("eval_error", {
+                    "status": False,
+                    "statusMessage": (res_data or {}).get("statusMessage") or "AI evaluation failed.",
+                    "status_code": status_code,
+                })
+        except Exception as exc:
+            _emit("eval_error", {"status": False, "statusMessage": str(exc), "status_code": 500})
+        finally:
+            with lock:
+                job_state["done"] = True
+                for q in list(job_state["subscribers"]):
+                    q.put(None)
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+
+    return {"status": True, "job_id": job_id}, 202
+
+
+def subscribe_single_eval_events(job_id):
+    """Generator yielding SSE events for a single-student evaluation job."""
+    import json
+    import queue
+
+    lock = _get_single_eval_lock()
+    with lock:
+        job_state = _single_eval_jobs.get(job_id)
+        if not job_state:
+            yield f"event: eval_error\ndata: {json.dumps({'status': False, 'statusMessage': 'Evaluation job not found'})}\n\n"
+            return
+        sub_q = queue.Queue()
+        backlog = list(job_state["history"])
+        already_done = job_state["done"]
+        if not already_done:
+            job_state["subscribers"].append(sub_q)
+
+    try:
+        for ev_name, payload in backlog:
+            yield f"event: {ev_name}\ndata: {json.dumps(payload)}\n\n"
+
+        if already_done:
+            return
+
+        while True:
+            try:
+                item = sub_q.get(timeout=15)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            if item is None:
+                break
+            ev_name, payload = item
+            yield f"event: {ev_name}\ndata: {json.dumps(payload)}\n\n"
+    finally:
+        with lock:
+            if job_state and sub_q in job_state["subscribers"]:
+                job_state["subscribers"].remove(sub_q)
 
 
 def identify_student_from_answer_sheet(request, current_user=None):

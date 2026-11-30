@@ -1083,6 +1083,41 @@ def upload_answer_sheet_route():
     response_data, status_code = upload_answer_sheet(request, current_user)
     return jsonify(response_data), status_code
 
+
+@edu_blueprint.route('/test-evaluation/upload-answer-sheet-async', methods=['POST'])
+@admin_required
+def upload_answer_sheet_async_route():
+    current_user = get_current_user_from_request()
+    if not is_super_admin(current_user):
+        if not check_institute_toggle(current_user, 'paper'):
+            return jsonify({"status": False, "statusMessage": "Paper Test is disabled for this institute"}), 403
+
+    from others.ai_credits import check_institute_ai_access
+    has_access, err_msg, err_code = check_institute_ai_access(
+        user_id=current_user,
+        request_obj=request
+    )
+    if not has_access:
+        return jsonify({"status": False, "statusMessage": err_msg, "error": err_msg, "message": err_msg}), err_code
+
+    from others.exams import start_single_answer_sheet_job
+    response_data, status_code = start_single_answer_sheet_job(request, current_user)
+    return jsonify(response_data), status_code
+
+
+@edu_blueprint.route('/test-evaluation/single-eval-stream/<job_id>', methods=['GET'])
+@admin_required
+def single_eval_stream_route(job_id):
+    from others.exams import subscribe_single_eval_events
+    response = Response(
+        subscribe_single_eval_events(job_id),
+        mimetype='text/event-stream'
+    )
+    response.headers['Cache-Control'] = 'no-cache, no-transform'
+    response.headers['X-Accel-Buffering'] = 'no'
+    response.headers['Connection'] = 'keep-alive'
+    return response
+
 @edu_blueprint.route('/test-evaluation/remove-answer-sheet', methods=['POST'])
 @admin_required
 def remove_answer_sheet_route():
