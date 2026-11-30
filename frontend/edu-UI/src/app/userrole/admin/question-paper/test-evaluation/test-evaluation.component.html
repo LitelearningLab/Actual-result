@@ -779,19 +779,28 @@
 
           <!-- Live Background Evaluation Progress Card (Stage 3 SSE Streaming) -->
           <div class="live-eval-progress-banner"
-            *ngIf="isBulkEvaluating || (bulkProgress.total > 0 && bulkProgress.percentage < 100)">
+            *ngIf="isBulkEvaluating || bulkProgress.total > 0">
             <div class="progress-banner-top">
               <div class="banner-title-group">
                 <mat-icon class="banner-spin-icon" *ngIf="isBulkEvaluating">sync</mat-icon>
-                <mat-icon *ngIf="!isBulkEvaluating" style="color: #d97706;">pause_circle_outline</mat-icon>
+                <mat-icon *ngIf="!isBulkEvaluating && bulkProgress.percentage >= 100" style="color: #16a34a;">check_circle</mat-icon>
+                <mat-icon *ngIf="!isBulkEvaluating && bulkProgress.percentage < 100" style="color: #d97706;">pause_circle_outline</mat-icon>
                 <div class="banner-text">
-                  <span class="banner-title">{{ isBulkEvaluating ? 'Evaluating Papers...' : 'Evaluation Paused' }}</span>
+                  <span class="banner-title">{{ isBulkEvaluating ? 'Evaluating Papers...' : (bulkProgress.percentage >= 100 ? 'Evaluation Completed' : 'Evaluation Paused') }}</span>
                   <span class="banner-subtitle">{{ bulkProgress.message || 'Processing answer sheets in the
                     background...' }}</span>
                 </div>
               </div>
-              <div class="banner-percentage-pill">
-                {{ bulkProgress.percentage }}%
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <div class="banner-percentage-pill">
+                  {{ bulkProgress.percentage }}%
+                </div>
+                <button type="button" *ngIf="!isBulkEvaluating && bulkProgress.percentage >= 100"
+                  (click)="bulkProgress.total = 0"
+                  matTooltip="Dismiss"
+                  style="border: none; background: transparent; cursor: pointer; color: #64748b; display: flex; align-items: center; padding: 2px;">
+                  <mat-icon style="font-size: 18px; width: 18px; height: 18px;">close</mat-icon>
+                </button>
               </div>
             </div>
             <div class="progress-track-line">

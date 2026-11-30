@@ -4623,7 +4623,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
               studentName: stData.student_name || matchingStudent?.name || 'Student',
               rollNo: rollNo,
               status: stData.status === 'completed' ? 'Completed' : (stData.status === 'evaluating' ? 'Evaluating' : (stData.status === 'failed' ? 'Failed' : 'Waiting')),
-              statusPhase: stData.status_phase || (stData.status === 'completed' ? 'Completed' : (stData.status === 'evaluating' ? 'AI Evaluating – All Questions' : 'Waiting in queue')),
+              statusPhase: stData.status_phase || (stData.status === 'completed' ? 'Completed' : (stData.status === 'evaluating' ? (totalQ > 0 ? `Evaluating ${totalQ} Questions` : 'Detecting Questions...') : 'Waiting in queue')),
               totalQuestions: totalQ,
               completedQuestions: compQ,
               failedQuestions: stData.failed_questions || 0,
@@ -4704,8 +4704,9 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         }
         const liveTarget = this.studentLiveList.find((s) => String(s.userId) === String(data.user_id));
         if (liveTarget) {
+          const initTotalQ = data.total_questions || (Array.isArray(data.questions) ? data.questions.length : 0);
           liveTarget.status = 'Evaluating';
-          liveTarget.statusPhase = data.status_phase || 'AI Evaluating – All Questions';
+          liveTarget.statusPhase = data.status_phase || (initTotalQ > 0 ? `Evaluating ${initTotalQ} Questions (0/${initTotalQ})` : 'Detecting Questions...');
           if (Array.isArray(data.questions) && data.questions.length > 0) {
             liveTarget.questions = data.questions.map((q: any) => ({
               questionId: q.question_id ? String(q.question_id) : undefined,
@@ -4722,6 +4723,75 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         this.cdr.detectChanges();
       } catch (err) {
         console.warn('Error parsing sheet_started:', err);
+      }
+    });
+
+    this.bulkEvalEventSource.addEventListener('questions_detected', (e: any) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (this.stoppedStudentIds.has(String(data.user_id))) return;
+
+        const totalQ = Number(data.total_questions || 0);
+        const student = this.students.find((s) => String(s.user_id) === String(data.user_id));
+        if (student && totalQ > 0) {
+          student.totalQuestions = totalQ;
+          student.completedQuestions = 0;
+        }
+
+        const liveTarget = this.studentLiveList.find((s) => String(s.userId) === String(data.user_id));
+        if (liveTarget) {
+          if (totalQ > 0) {
+            liveTarget.totalQuestions = totalQ;
+          }
+          liveTarget.completedQuestions = 0;
+          liveTarget.progressPercent = 0;
+          liveTarget.statusPhase = data.status_phase || (totalQ > 0 ? `Evaluating ${totalQ} Questions (0/${totalQ})` : 'Evaluating Questions...');
+          if ((!liveTarget.questions || liveTarget.questions.length === 0) && Array.isArray(data.question_numbers)) {
+            liveTarget.questions = data.question_numbers.map((qn: any) => ({
+              number: qn,
+              status: 'Evaluating'
+            }));
+          }
+        }
+        this.cdr.detectChanges();
+      } catch (err) {
+        console.warn('Error parsing questions_detected:', err);
+      }
+    });
+
+    this.bulkEvalEventSource.addEventListener('question_ai_evaluated', (e: any) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (this.stoppedStudentIds.has(String(data.user_id))) return;
+
+        const compQ = Number(data.completed || 0);
+        const totalQ = Number(data.total || 0);
+
+        const student = this.students.find((s) => String(s.user_id) === String(data.user_id));
+        if (student) {
+          if (totalQ > 0) student.totalQuestions = totalQ;
+          student.completedQuestions = compQ;
+        }
+
+        const liveTarget = this.studentLiveList.find((s) => String(s.userId) === String(data.user_id));
+        if (liveTarget) {
+          if (totalQ > 0) liveTarget.totalQuestions = totalQ;
+          liveTarget.completedQuestions = compQ;
+          const denom = liveTarget.totalQuestions || totalQ || 1;
+          liveTarget.progressPercent = Math.min(95, Math.round((compQ / denom) * 100));
+          liveTarget.statusPhase = data.status_phase || `Evaluating Q${data.question_number ?? compQ} (${compQ}/${denom})`;
+
+          const targetQ = liveTarget.questions?.find((q) =>
+            (data.question_id && q.questionId && String(q.questionId) === String(data.question_id)) ||
+            (data.question_number !== undefined && String(q.number) === String(data.question_number))
+          );
+          if (targetQ) {
+            targetQ.status = 'Evaluated';
+          }
+        }
+        this.cdr.detectChanges();
+      } catch (err) {
+        console.warn('Error parsing question_ai_evaluated:', err);
       }
     });
 

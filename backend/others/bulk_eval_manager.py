@@ -338,7 +338,9 @@ class BulkEvaluationManager:
             if not st_record or st_record.get("cancelled"):
                 return
             st_record["status"] = "evaluating"
-            st_record["status_phase"] = "AI Evaluating – All Questions"
+            init_total_q = st_record.get("total_questions") or 0
+            init_phase = f"Evaluating {init_total_q} Questions (0/{init_total_q})" if init_total_q > 0 else "Detecting Questions..."
+            st_record["status_phase"] = init_phase
             for q in st_record.get("questions", []):
                 q["status"] = "Evaluating"
             st_record["started_at"] = datetime.utcnow().isoformat()
@@ -350,15 +352,67 @@ class BulkEvaluationManager:
             "student_name": student_name,
             "roll_no": st_record.get("roll_no", ""),
             "status": "evaluating",
-            "status_phase": "AI Evaluating – All Questions",
-            "total_questions": st_record.get("total_questions", 0),
+            "status_phase": init_phase,
+            "total_questions": init_total_q,
             "completed_questions": 0,
             "questions": st_record.get("questions", []),
             "message": f"Evaluating answer sheet for {student_name}..."
         })
 
         def on_sheet_progress(event_type, payload):
-            if event_type == "question_saved":
+            if event_type == "questions_detected":
+                total_q = int(payload.get("total_questions") or 0)
+                q_nums = payload.get("question_numbers") or []
+                phase_msg = f"Evaluating {total_q} Questions (0/{total_q})" if total_q > 0 else "Evaluating Questions..."
+                with self.lock:
+                    j = self.jobs.get(job_id)
+                    if j:
+                        st = j["students"].get(user_id)
+                        if st:
+                            st["total_questions"] = total_q
+                            st["completed_questions"] = 0
+                            st["status_phase"] = phase_msg
+                            if not st.get("questions") and q_nums:
+                                st["questions"] = [
+                                    {"question_id": None, "number": qn, "status": "Evaluating", "marks": None}
+                                    for qn in q_nums
+                                ]
+                            self._persist_job(job_id)
+                self._emit_event(job_id, "questions_detected", {
+                    "job_id": job_id,
+                    "status_phase": phase_msg,
+                    **payload
+                })
+
+            elif event_type == "question_ai_evaluated":
+                comp_q = int(payload.get("completed") or 0)
+                total_q = int(payload.get("total") or 0)
+                q_num = payload.get("question_number")
+                q_label = f"Q{q_num}" if q_num is not None else "Question"
+                phase_msg = f"Evaluating {q_label} ({comp_q}/{total_q})" if total_q > 0 else f"Evaluated {q_label}"
+                with self.lock:
+                    j = self.jobs.get(job_id)
+                    if j:
+                        st = j["students"].get(user_id)
+                        if st:
+                            if total_q > 0:
+                                st["total_questions"] = total_q
+                            st["completed_questions"] = comp_q
+                            st["status_phase"] = phase_msg
+                            qid_target = str(payload.get("question_id") or "")
+                            qnum_target = str(q_num or "")
+                            for q in st.get("questions", []):
+                                if (qid_target and str(q.get("question_id")) == qid_target) or (qnum_target and str(q.get("number")) == qnum_target):
+                                    q["status"] = "Evaluated"
+                                    break
+                            self._persist_job(job_id)
+                self._emit_event(job_id, "question_ai_evaluated", {
+                    "job_id": job_id,
+                    "status_phase": phase_msg,
+                    **payload
+                })
+
+            elif event_type == "question_saved":
                 with self.lock:
                     j = self.jobs.get(job_id)
                     if j:
