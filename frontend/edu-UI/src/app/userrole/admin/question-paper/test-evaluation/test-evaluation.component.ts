@@ -2032,14 +2032,26 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   }
 
   // ─── Split-View Evaluation Handlers ───
+  isEvaluateDisabled(student: StudentEvaluation): boolean {
+    if (!student) return true;
+    const isEvaluated =
+      student.status === 'AI Evaluated' ||
+      student.status === 'Manual Reviewed' ||
+      student.status === 'Need to Check' ||
+      student.status === 'Completed' ||
+      student.status === 'evaluated';
+    if (isEvaluated || student.status === 'Failed') {
+      return false;
+    }
+    const hasPages = !!student.pagesInfo && student.pagesInfo !== '0 of 0 pages';
+    return !(student.isUploaded || student.rawFile || student.splitSegment || hasPages);
+  }
+
   openStudentEvaluation(student: StudentEvaluation): void {
     if (!this.selectedExamId || !student.user_id) {
       notify('Exam or student ID is missing.', 'info');
       return;
     }
-
-    // Set loading state immediately so UI displays "Loading marks..." instead of 0 / 20
-    this.isLoadingEvaluation = true;
 
     // Fallback: If student.rawFile was detached or missing, recover from this.bulkFiles
     if (!student.rawFile) {
@@ -2053,6 +2065,123 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         student.isMatched = true;
       }
     }
+
+    const isEvaluated =
+      student.status === 'AI Evaluated' ||
+      student.status === 'Manual Reviewed' ||
+      student.status === 'Need to Check' ||
+      student.status === 'Completed' ||
+      student.status === 'evaluated';
+
+    if (!isEvaluated) {
+      // If student has a split multi-student PDF segment, evaluate inline without navigating
+      if (student.splitSegment && student.splitBatchId && !student.isUploaded) {
+        this.splitBatchData = {
+          batch_id: student.splitBatchId,
+          total_pages: student.splitSegment.total_pages || 1,
+          segments: [student.splitSegment],
+          total_students: 1,
+          identified_count: 1,
+          unmatched_count: 0
+        };
+        this.confirmSplitAndEvaluate();
+        return;
+      }
+
+      // If student has a matched local file that hasn't been uploaded to backend yet, upload & evaluate inline
+      if (student.rawFile && !student.isUploaded) {
+        const prevMatchedFile = student.matchedFile;
+        student.isEvaluating = true;
+        student.isQueued = false;
+        student.status = 'Evaluating...';
+        student.actionText = 'Evaluating...';
+        student.actionClass = 'btn-evaluating-pulse';
+        student.matchedFile = undefined;
+
+        const formData = new FormData();
+        formData.append('exam_id', this.selectedExamId);
+        formData.append('schedule_id', this.selectedExamId);
+        formData.append('user_id', student.user_id);
+        formData.append('replace', 'true');
+        formData.append('file', student.rawFile);
+
+        this.http.post<any>(`${API_BASE}/test-evaluation/upload-answer-sheet`, formData).subscribe({
+          next: (res) => {
+            student.isEvaluating = false;
+            student.isQueued = false;
+            if (res && res.status) {
+              student.isUploaded = true;
+              const pagesCount = res.data?.total_pages || res.data?.pages?.length || 1;
+              student.pagesInfo = `${pagesCount} of ${pagesCount} pages`;
+              student.status = 'AI Evaluated';
+              student.matchedFile = undefined;
+              student.actionText = 'Review';
+              student.actionClass = 'btn-solid-blue';
+              if (res.data?.marks) {
+                student.marks = res.data.marks;
+              }
+              const totalMarksVal = parseFloat(String(this.testDetails?.totalMarks || '').replace(/[^\d.]/g, '')) || 0;
+              const scoreVal = parseFloat(String(student.marks).split('/')[0]);
+              if (!isNaN(scoreVal) && totalMarksVal > 0) {
+                const studentPct = (scoreVal / totalMarksVal) * 100;
+                student.result = studentPct >= this.effectivePassMark ? 'Pass' : 'Fail';
+              }
+
+              // Sync in-memory cache in allPublishedExams immediately
+              const currentExam = this.allPublishedExams.find(e => e.exam_id === this.selectedExamId);
+              if (currentExam && Array.isArray(currentExam.assigned_users)) {
+                const u = currentExam.assigned_users.find((au: any) => String(au.user_id) === String(student.user_id));
+                if (u) {
+                  u.pages_count = pagesCount;
+                  u.evaluation_status = 'AI Evaluated';
+                  u.status = 'AI Evaluated';
+                  u.score = res.data?.score != null ? res.data.score : u.score;
+                  u.marks_awarded = res.data?.score != null ? res.data.score : u.marks_awarded;
+                  u.percentage = res.data?.percentage != null ? res.data.percentage : u.percentage;
+                }
+              }
+              this.recalculateKpiTotals();
+              this.filterStudents();
+              this.cdr.detectChanges();
+              notify(res?.statusMessage || 'Answer sheet evaluated successfully.', 'success');
+            } else {
+              student.isUploaded = false;
+              student.status = 'Failed';
+              student.actionText = 'Retry';
+              student.actionClass = 'btn-retry-danger';
+              student.matchedFile = prevMatchedFile;
+              this.recalculateKpiTotals();
+              this.filterStudents();
+              notify(res?.statusMessage || 'AI evaluation failed. Please retry.', 'error');
+            }
+          },
+          error: (err) => {
+            student.isEvaluating = false;
+            student.isQueued = false;
+            student.isUploaded = false;
+            student.status = 'Failed';
+            student.actionText = 'Retry';
+            student.actionClass = 'btn-retry-danger';
+            student.matchedFile = prevMatchedFile;
+            this.recalculateKpiTotals();
+            this.filterStudents();
+            console.error('Error auto-uploading matched sheet:', err);
+            if (!this.aiCreditAlert.handleAiError(err, 'Paper Evaluation')) {
+              notify(err?.error?.statusMessage || err?.error?.message || err?.error?.error || 'Failed to upload answer sheet for evaluation. Please retry.', 'error');
+            }
+          }
+        });
+        return;
+      }
+
+      if (student.status !== 'Failed' && this.isEvaluateDisabled(student)) {
+        notify('Please upload or attach an answer sheet first.', 'info');
+        return;
+      }
+    }
+
+    // Set loading state immediately so UI displays "Loading marks..." instead of 0 / 20
+    this.isLoadingEvaluation = true;
 
     this.evaluatingStudent = student;
     this.currentView = 'evaluate';
@@ -2097,82 +2226,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       pages: []
     };
 
-    // If student has a split multi-student PDF segment, evaluate that segment
-    if (student.splitSegment && student.splitBatchId && !student.isUploaded) {
-      this.splitBatchData = {
-        batch_id: student.splitBatchId,
-        total_pages: student.splitSegment.total_pages || 1,
-        segments: [student.splitSegment],
-        total_students: 1,
-        identified_count: 1,
-        unmatched_count: 0
-      };
-      this.confirmSplitAndEvaluate();
-      return;
-    }
-
-    // If student has a matched local file that hasn't been uploaded to backend yet, upload & evaluate first
-    if (student.rawFile && !student.isUploaded) {
-      this.isLoadingEvaluation = true;
-      const prevMatchedFile = student.matchedFile;
-      student.status = 'Evaluating...';
-      student.matchedFile = undefined;
-      const formData = new FormData();
-      formData.append('exam_id', this.selectedExamId);
-      formData.append('schedule_id', this.selectedExamId);
-      formData.append('user_id', student.user_id);
-      formData.append('replace', 'true');
-      formData.append('file', student.rawFile);
-
-      this.http.post<any>(`${API_BASE}/test-evaluation/upload-answer-sheet`, formData).subscribe({
-        next: (res) => {
-          if (res && res.status) {
-            student.isUploaded = true;
-            const pagesCount = res.data?.total_pages || res.data?.pages?.length || 1;
-            student.pagesInfo = `${pagesCount} of ${pagesCount} pages`;
-            student.status = 'AI Evaluated';
-            student.matchedFile = undefined;
-            student.actionText = 'Review';
-            if (res.data?.marks) {
-              student.marks = res.data.marks;
-            }
-
-            // Sync in-memory cache in allPublishedExams immediately
-            const currentExam = this.allPublishedExams.find(e => e.exam_id === this.selectedExamId);
-            if (currentExam && Array.isArray(currentExam.assigned_users)) {
-              const u = currentExam.assigned_users.find((au: any) => String(au.user_id) === String(student.user_id));
-              if (u) {
-                u.pages_count = pagesCount;
-                u.evaluation_status = 'AI Evaluated';
-                u.status = 'AI Evaluated';
-                u.score = res.data?.score != null ? res.data.score : u.score;
-                u.marks_awarded = res.data?.score != null ? res.data.score : u.marks_awarded;
-                u.percentage = res.data?.percentage != null ? res.data.percentage : u.percentage;
-              }
-            }
-            this.loadEvaluationDetails(this.selectedExamId, student.user_id!);
-          } else {
-            this.isLoadingEvaluation = false;
-            student.isUploaded = false;
-            student.status = 'Not Evaluated';
-            student.matchedFile = prevMatchedFile;
-            notify(res?.statusMessage || 'AI evaluation failed. Please retry.', 'error');
-          }
-        },
-        error: (err) => {
-          this.isLoadingEvaluation = false;
-          student.isUploaded = false;
-          student.status = 'Not Evaluated';
-          student.matchedFile = prevMatchedFile;
-          console.error('Error auto-uploading matched sheet:', err);
-          if (!this.aiCreditAlert.handleAiError(err, 'Paper Evaluation')) {
-            notify(err?.error?.statusMessage || err?.error?.message || err?.error?.error || 'Failed to upload answer sheet for evaluation. Please retry.', 'error');
-          }
-        }
-      });
-    } else {
-      this.loadEvaluationDetails(this.selectedExamId, student.user_id);
-    }
+    this.loadEvaluationDetails(this.selectedExamId, student.user_id);
   }
 
   closeStudentEvaluation(): void {
@@ -3433,9 +3487,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           this.cdr.detectChanges();
         }
         this.closeAttachModal();
-        if (targetStudent) {
-          this.openStudentEvaluation(targetStudent);
-        } else if (this.currentView === 'evaluate' && this.evaluatingStudent?.user_id === userId) {
+        if (this.currentView === 'evaluate' && this.evaluatingStudent?.user_id === userId) {
           this.loadEvaluationDetails(examId, userId);
         }
       }, 600);
@@ -3953,9 +4005,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
             this.filterStudents();
           }
           this.closeScanModal();
-          if (targetStudent) {
-            this.openStudentEvaluation(targetStudent);
-          } else if (this.currentView === 'evaluate' && this.evaluatingStudent?.user_id === userId) {
+          if (this.currentView === 'evaluate' && this.evaluatingStudent?.user_id === userId) {
             this.loadEvaluationDetails(examId, userId);
           }
         } else {

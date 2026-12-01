@@ -1107,8 +1107,10 @@
                     <span>Stop</span>
                   </button>
 
-                  <button type="button" *ngIf="!s.isRemoving && s.status !== 'Evaluating...'" [ngClass]="s.actionClass"
-                    [matTooltip]="s.status === 'Failed' ? getFailureTooltip(s) : ''"
+                  <button type="button" *ngIf="!s.isRemoving && s.status !== 'Evaluating...'"
+                    [ngClass]="isEvaluateDisabled(s) ? 'btn-disabled' : s.actionClass"
+                    [disabled]="isEvaluateDisabled(s)"
+                    [matTooltip]="isEvaluateDisabled(s) ? 'Upload or attach an answer sheet first' : (s.status === 'Failed' ? getFailureTooltip(s) : '')"
                     matTooltipPosition="above"
                     (click)="openStudentEvaluation(s)">
                     {{ s.actionText }}
