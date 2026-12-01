@@ -78,8 +78,8 @@
               <div class="filter-col-full" *ngIf="isSuperAdmin">
                 <mat-form-field appearance="outline" class="filter-item mandatory-field">
                   <mat-label>Institute <span class="required-mark">*</span></mat-label>
-                  <mat-select [(ngModel)]="selectedInstitute" name="filterInstitute" placeholder="Choose Institute"
-                    (selectionChange)="onInstituteChange($event.value)">
+                  <mat-select [(ngModel)]="draftInstitute" name="filterInstitute" placeholder="Choose Institute"
+                    (selectionChange)="onDraftInstituteChange($event.value)">
                     <div class="select-search-option" (click)="$event.stopPropagation()">
                       <input matInput class="select-search-input" placeholder="Search institute..."
                         [(ngModel)]="instituteFilterSearch" [ngModelOptions]="{ standalone: true }"
@@ -101,9 +101,9 @@
               <div class="filter-col-full">
                 <mat-form-field appearance="outline" class="filter-item mandatory-field" hideRequiredMarker>
                   <mat-label>{{ terminology.deptLabel }} <span class="required-mark">*</span></mat-label>
-                  <mat-select [(ngModel)]="selectedClass" name="filterClass" required
+                  <mat-select [(ngModel)]="draftClass" name="filterClass" required
                     [placeholder]="'Select ' + terminology.deptLabel"
-                    (selectionChange)="onClassChange($event.value)" [disabled]="isSuperAdmin && !activeInstituteId">
+                    (selectionChange)="onDraftClassChange($event.value)" [disabled]="isSuperAdmin && !draftInstitute">
                     <div class="select-search-option" (click)="$event.stopPropagation()">
                       <input matInput class="select-search-input"
                         [placeholder]="'Search ' + terminology.deptLabel.toLowerCase() + '...'"
@@ -125,9 +125,9 @@
               <div class="filter-col-full">
                 <mat-form-field appearance="outline" class="filter-item mandatory-field" hideRequiredMarker>
                   <mat-label>{{ terminology.teamLabel }} <span class="required-mark">*</span></mat-label>
-                  <mat-select [(ngModel)]="selectedSection" name="filterSection" required
+                  <mat-select [(ngModel)]="draftSection" name="filterSection" required
                     [placeholder]="'Select ' + terminology.teamLabel"
-                    (selectionChange)="onSectionChange($event.value)" [disabled]="(isSuperAdmin && !activeInstituteId) || !selectedClass || selectedClass === 'ALL'">
+                    (selectionChange)="onDraftSectionChange($event.value)" [disabled]="(isSuperAdmin && !draftInstitute) || !draftClass || draftClass === 'ALL'">
                     <div class="select-search-option" (click)="$event.stopPropagation()">
                       <input matInput class="select-search-input"
                         [placeholder]="'Search ' + terminology.teamLabel.toLowerCase() + '...'"
@@ -149,9 +149,9 @@
               <div class="filter-col-full">
                 <mat-form-field appearance="outline" class="filter-item mandatory-field" hideRequiredMarker>
                   <mat-label>Subject <span class="required-mark">*</span></mat-label>
-                  <mat-select [(ngModel)]="selectedSubject" name="filterSubject" required
+                  <mat-select [(ngModel)]="draftSubject" name="filterSubject" required
                     placeholder="Select Subject"
-                    (selectionChange)="onSubjectChange($event.value)" [disabled]="isSuperAdmin && !activeInstituteId">
+                    (selectionChange)="onDraftSubjectChange($event.value)" [disabled]="isSuperAdmin && !draftInstitute">
                     <div class="select-search-option" (click)="$event.stopPropagation()">
                       <input matInput class="select-search-input" placeholder="Search subject..."
                         [(ngModel)]="subjectFilterSearch" [ngModelOptions]="{ standalone: true }"
@@ -172,9 +172,8 @@
               <div class="filter-col-full">
                 <mat-form-field appearance="outline" class="filter-item mandatory-field" hideRequiredMarker>
                   <mat-label>Test <span class="required-mark">*</span></mat-label>
-                  <mat-select [(ngModel)]="selectedExamId" name="filterTest" required
-                    (selectionChange)="onTestChange($event.value)"
-                    [disabled]="(isSuperAdmin && !activeInstituteId) || isLoadingExams || !selectedClass || selectedClass === 'ALL' || !selectedSection || selectedSection === 'ALL' || !selectedSubject || selectedSubject === 'ALL'"
+                  <mat-select [(ngModel)]="draftExamId" name="filterTest" required
+                    [disabled]="(isSuperAdmin && !draftInstitute) || isLoadingExams || !draftClass || draftClass === 'ALL' || !draftSection || draftSection === 'ALL' || !draftSubject || draftSubject === 'ALL'"
                     placeholder="Select Test">
                     <div class="select-search-option" (click)="$event.stopPropagation()" *ngIf="!isLoadingExams">
                       <input matInput class="select-search-input" placeholder="Search test..."
@@ -218,8 +217,8 @@
 
             <div class="filter-actions">
               <mat-checkbox class="filter-created-by-me"
-                [(ngModel)]="filterCreatedByMe"
-                (change)="onCreatedByMeChange()"
+                [(ngModel)]="draftCreatedByMe"
+                (change)="onDraftCreatedByMeChange()"
                 aria-label="Show only tests from question papers created by me">
                 Created by me
               </mat-checkbox>

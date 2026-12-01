@@ -211,8 +211,9 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
 
   get filteredSectionList() {
     const q = (this.teamFilterSearch || '').toLowerCase().trim();
-    if (!q) return this.sectionList;
-    return this.sectionList.filter(s => s.name && s.name.toLowerCase().includes(q));
+    const list = this.filtersOverlayRef ? this.draftSectionList : this.sectionList;
+    if (!q) return list;
+    return list.filter(s => s.name && s.name.toLowerCase().includes(q));
   }
 
   get filteredSubjectList() {
@@ -223,8 +224,9 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
 
   get filteredExamsList() {
     const q = (this.testFilterSearch || '').toLowerCase().trim();
-    if (!q) return this.testList;
-    return this.testList.filter(t => t.title && t.title.toLowerCase().includes(q));
+    const list = this.filtersOverlayRef ? this.draftTestList : this.testList;
+    if (!q) return list;
+    return list.filter(t => t.title && t.title.toLowerCase().includes(q));
   }
 
   // ─── Role & Institute State ───
@@ -312,6 +314,16 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   allPublishedExams: Array<any> = [];
   testList: Array<{ exam_id: string; title: string }> = [];
   isLoadingExams = false;
+
+  // Draft state for Filter Popup (only committed on Apply)
+  draftInstitute = '';
+  draftClass = '';
+  draftSection = '';
+  draftSubject = '';
+  draftExamId = '';
+  draftCreatedByMe = false;
+  draftSectionList: Array<{ id: string; name: string }> = [];
+  draftTestList: Array<{ exam_id: string; title: string }> = [];
 
   uploadTab: 'user' | 'bulk' = 'bulk';
   searchQuery = '';
@@ -726,6 +738,15 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     this.subjectFilterSearch = '';
     this.testFilterSearch = '';
 
+    this.draftInstitute = this.selectedInstitute;
+    this.draftClass = this.selectedClass;
+    this.draftSection = this.selectedSection;
+    this.draftSubject = this.selectedSubject;
+    this.draftExamId = this.selectedExamId;
+    this.draftCreatedByMe = this.filterCreatedByMe;
+    this.updateDraftSectionList();
+    this.updateDraftTestList();
+
     if (this.isSuperAdmin) {
       this.selectedInstitute = '';
       this.resetAllDependentDropdowns();
@@ -862,6 +883,15 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     this.subjectFilterSearch = '';
     this.testFilterSearch = '';
 
+    this.draftInstitute = this.selectedInstitute;
+    this.draftClass = this.selectedClass;
+    this.draftSection = this.selectedSection;
+    this.draftSubject = this.selectedSubject;
+    this.draftExamId = this.selectedExamId;
+    this.draftCreatedByMe = this.filterCreatedByMe;
+    this.updateDraftSectionList();
+    this.updateDraftTestList();
+
     const targetEl =
       this.filtersBtn?.nativeElement ||
       (this.filtersBtn as any)?._elementRef?.nativeElement ||
@@ -914,27 +944,44 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   }
 
   applyFiltersPanel(): void {
-    if (this.isSuperAdmin && !this.selectedInstitute) {
+    if (this.isSuperAdmin && !this.draftInstitute) {
       notify('Please select an Institute.', 'error');
       return;
     }
-    if (!this.isFilterSelected(this.selectedClass)) {
+    if (!this.isFilterSelected(this.draftClass)) {
       notify(`Please select a ${this.terminology.deptLabel}.`, 'error');
       return;
     }
-    if (!this.isFilterSelected(this.selectedSection)) {
+    if (!this.isFilterSelected(this.draftSection)) {
       notify(`Please select a ${this.terminology.teamLabel}.`, 'error');
       return;
     }
-    if (!this.isFilterSelected(this.selectedSubject)) {
+    if (!this.isFilterSelected(this.draftSubject)) {
       notify('Please select a Subject.', 'error');
       return;
     }
-    if (!this.selectedExamId) {
+    if (!this.draftExamId) {
       notify('Please select a Test.', 'error');
       return;
     }
+
+    this.selectedInstitute = this.draftInstitute;
+    this.selectedClass = this.draftClass;
+    this.selectedSection = this.draftSection;
+    this.selectedSubject = this.draftSubject;
+    this.selectedExamId = this.draftExamId;
+    this.filterCreatedByMe = this.draftCreatedByMe;
+
+    if (this.isSuperAdmin && this.selectedInstitute) {
+      sessionStorage.setItem('test_eval_institute', this.selectedInstitute);
+    }
+    sessionStorage.setItem('test_eval_class', this.selectedClass);
+    sessionStorage.setItem('test_eval_section', this.selectedSection);
+    sessionStorage.setItem('test_eval_subject', this.selectedSubject);
+    sessionStorage.setItem('test_eval_exam_id', this.selectedExamId);
+
     this.closeFiltersOverlay();
+    this.filterSectionList();
     this.applyExamFilters();
     this.filterStudents();
   }
@@ -945,6 +992,15 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     this.teamFilterSearch = '';
     this.subjectFilterSearch = '';
     this.testFilterSearch = '';
+
+    this.draftInstitute = this.selectedInstitute;
+    this.draftClass = this.selectedClass;
+    this.draftSection = this.selectedSection;
+    this.draftSubject = this.selectedSubject;
+    this.draftExamId = this.selectedExamId;
+    this.draftCreatedByMe = this.filterCreatedByMe;
+    this.updateDraftSectionList();
+    this.updateDraftTestList();
     this.clearAppliedFilters();
     this.closeFiltersOverlay();
   }
@@ -1117,7 +1173,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     }
   }
 
-  loadPublishedExams(instituteId: string): void {
+  loadPublishedExams(instituteId: string, forDraft = false): void {
     this.isLoadingExams = true;
     const schedUrl = API_BASE + '/get-paper-schedules?summary_only=true&institute_id=' + encodeURIComponent(instituteId);
     this.http.get<any>(schedUrl).subscribe({
@@ -1148,12 +1204,20 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
               }
             }
             this.allPublishedExams = combined;
-            this.applyExamFilters();
+            if (forDraft) {
+              this.updateDraftTestList();
+            } else {
+              this.applyExamFilters();
+            }
           },
           error: () => {
             this.isLoadingExams = false;
             this.allPublishedExams = paperSchedules;
-            this.applyExamFilters();
+            if (forDraft) {
+              this.updateDraftTestList();
+            } else {
+              this.applyExamFilters();
+            }
           }
         });
       },
@@ -1167,16 +1231,143 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
             this.allPublishedExams = (Array.isArray(legacyRaw) ? legacyRaw : []).filter(
               (e: any) => e.published === 1 || e.published === true
             );
-            this.applyExamFilters();
+            if (forDraft) {
+              this.updateDraftTestList();
+            } else {
+              this.applyExamFilters();
+            }
           },
           error: () => {
             this.isLoadingExams = false;
             this.allPublishedExams = [];
-            this.applyExamFilters();
+            if (forDraft) {
+              this.updateDraftTestList();
+            } else {
+              this.applyExamFilters();
+            }
           }
         });
       }
     });
+  }
+
+  onDraftInstituteChange(instituteId: string): void {
+    this.draftInstitute = instituteId;
+    this.draftClass = '';
+    this.draftSection = '';
+    this.draftSubject = '';
+    this.draftExamId = '';
+    this.draftSectionList = [];
+    this.draftTestList = [];
+    if (instituteId) {
+      this.loadDepartments(instituteId);
+      this.loadTeams(instituteId);
+      this.loadSubjects(instituteId);
+      this.loadPublishedExams(instituteId, true);
+    }
+  }
+
+  onDraftClassChange(classId: string): void {
+    this.draftClass = classId;
+    this.draftSection = '';
+    this.draftExamId = '';
+    this.updateDraftSectionList();
+    this.updateDraftTestList();
+  }
+
+  onDraftSectionChange(sectionId: string): void {
+    this.draftSection = sectionId;
+    this.draftExamId = '';
+    this.updateDraftTestList();
+  }
+
+  onDraftSubjectChange(subjectId: string): void {
+    this.draftSubject = subjectId;
+    this.draftExamId = '';
+    this.updateDraftTestList();
+  }
+
+  onDraftCreatedByMeChange(): void {
+    this.updateDraftTestList();
+  }
+
+  updateDraftSectionList(): void {
+    if (!this.isFilterSelected(this.draftClass)) {
+      this.draftSectionList = [];
+      this.draftSection = '';
+      return;
+    }
+    const selectedClassObj = this.classList.find(c => String(c.id) === String(this.draftClass));
+    const selectedClassName = (selectedClassObj?.name || '').toLowerCase().trim();
+    const filtered = this.allInstituteTeams.filter((t) => {
+      const teamDeptId = t.department_id ? String(t.department_id) : '';
+      const teamDeptName = t.department_name ? t.department_name.toLowerCase().trim() : '';
+      if (teamDeptId && teamDeptId === String(this.draftClass)) return true;
+      if (selectedClassName && teamDeptName && teamDeptName === selectedClassName) return true;
+      return false;
+    });
+    this.draftSectionList = filtered.map(t => ({ id: t.id, name: t.name }));
+    if (this.classList.length > 0 && this.draftSection && !this.draftSectionList.some(s => s.id === this.draftSection)) {
+      this.draftSection = '';
+    }
+  }
+
+  updateDraftTestList(): void {
+    const ready =
+      (!this.isSuperAdmin || !!this.draftInstitute) &&
+      this.isFilterSelected(this.draftClass) &&
+      this.isFilterSelected(this.draftSection) &&
+      this.isFilterSelected(this.draftSubject);
+
+    if (!ready) {
+      this.draftTestList = [];
+      this.draftExamId = '';
+      return;
+    }
+
+    let filtered = [...this.allPublishedExams];
+
+    const selClassId = String(this.draftClass).trim().toLowerCase();
+    const selClassName = (this.classList.find(c => String(c.id).trim().toLowerCase() === selClassId)?.name || '').trim().toLowerCase();
+    filtered = filtered.filter((e) => {
+      const depts = (e.departments || []).map((d: any) => String(d).trim().toLowerCase());
+      return depts.includes(selClassId) || (!!selClassName && depts.includes(selClassName));
+    });
+
+    const selSecId = String(this.draftSection).trim().toLowerCase();
+    const selSecName = (this.draftSectionList.find(s => String(s.id).trim().toLowerCase() === selSecId)?.name || '').trim().toLowerCase();
+    filtered = filtered.filter((e) => {
+      const teams = (e.teams || []).map((t: any) => String(t).trim().toLowerCase());
+      return teams.includes(selSecId) || (!!selSecName && teams.includes(selSecName));
+    });
+
+    const selSubjId = String(this.draftSubject).trim().toLowerCase();
+    const selSubjName = (this.subjectList.find(s => String(s.id).trim().toLowerCase() === selSubjId)?.name || '').trim().toLowerCase();
+    filtered = filtered.filter((e) => {
+      const eSubjId = String(e.subject_id || '').trim().toLowerCase();
+      const eSubjName = String(e.subject_name || '').trim().toLowerCase();
+      if (!eSubjId && !eSubjName) return true;
+      return (!!eSubjId && eSubjId === selSubjId) || (!!eSubjName && (eSubjName === selSubjId || (!!selSubjName && eSubjName === selSubjName)));
+    });
+
+    if (this.draftCreatedByMe) {
+      const myIds = this.getCurrentUserIdentifiers();
+      if (myIds.size > 0) {
+        filtered = filtered.filter((e) => {
+          const creator = e.schedule_id
+            ? String(e.paper_created_by ?? '').trim().toLowerCase()
+            : String(e.paper_created_by ?? e.created_by ?? '').trim().toLowerCase();
+          return !!creator && myIds.has(creator);
+        });
+      } else {
+        filtered = [];
+      }
+    }
+
+    this.draftTestList = filtered.map((e) => ({ exam_id: e.exam_id, title: e.title }));
+    if (this.draftExamId && !this.draftTestList.some(t => String(t.exam_id) === String(this.draftExamId))) {
+      this.draftExamId = '';
+    }
   }
 
   onClassChange(classId: string): void {
