@@ -1347,6 +1347,22 @@ def split_multi_student_pdf_route():
     return jsonify(response_data), status_code
 
 
+@edu_blueprint.route('/test-evaluation/split-status/<batch_id>', methods=['GET'])
+@admin_required
+def split_multi_student_status_route(batch_id):
+    from others.exams import get_split_multi_student_status
+    response_data, status_code = get_split_multi_student_status(batch_id)
+    return jsonify(response_data), status_code
+
+
+@edu_blueprint.route('/test-evaluation/split-cancel/<batch_id>', methods=['POST'])
+@admin_required
+def split_multi_student_cancel_route(batch_id):
+    from others.exams import cancel_split_multi_student_job
+    response_data, status_code = cancel_split_multi_student_job(batch_id)
+    return jsonify(response_data), status_code
+
+
 @edu_blueprint.route('/test-evaluation/confirm-split-evaluation', methods=['POST'])
 @admin_required
 def confirm_split_evaluation_route():

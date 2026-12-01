@@ -7511,6 +7511,31 @@ def remove_answer_sheet(request, current_user=None):
 
 
 
+import threading
+
+_SPLIT_JOBS = {}
+_SPLIT_JOBS_LOCK = threading.Lock()
+
+
+def get_split_multi_student_status(batch_id):
+    with _SPLIT_JOBS_LOCK:
+        job = _SPLIT_JOBS.get(str(batch_id))
+        if not job:
+            return {"status": False, "statusMessage": "Split job not found"}, 404
+        return dict(job), 200
+
+
+def cancel_split_multi_student_job(batch_id):
+    with _SPLIT_JOBS_LOCK:
+        job = _SPLIT_JOBS.get(str(batch_id))
+        if job:
+            job["cancelled"] = True
+            if job.get("job_status") == "scanning":
+                job["job_status"] = "cancelled"
+                job["statusMessage"] = "Scanning cancelled"
+    return {"status": True, "statusMessage": "Scanning cancelled"}, 200
+
+
 def split_and_identify_multi_student_pdf(request, current_user=None):
     """
     Splits a single multi-student PDF containing multiple students' answer sheets.
@@ -7903,303 +7928,407 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
             "matched_by": "Unidentified"
         }
 
-    # 4. Determine Segments
-    segments = []
+    # 4. Determine Segments in Background Worker
     batch_id = str(uuid.uuid4())
     temp_dir = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         "static", "uploads", "temp_bulk_splits", batch_id
     )
     os.makedirs(temp_dir, exist_ok=True)
+    original_filename = uploaded_file.filename if uploaded_file and uploaded_file.filename else "multistudent.pdf"
 
-    if fixed_pages:
-        # Fixed pages chunking (e.g. 1 page per student or 2 pages per student)
-        chunks = []
-        for start_idx in range(0, total_pages, fixed_pages):
-            end_idx = min(start_idx + fixed_pages - 1, total_pages - 1)
-            chunks.append((start_idx, end_idx))
+    with _SPLIT_JOBS_LOCK:
+        _SPLIT_JOBS[batch_id] = {
+            "status": True,
+            "job_status": "scanning",
+            "batch_id": batch_id,
+            "total_pages": total_pages,
+            "scanned_pages": 0,
+            "total_students": 0,
+            "identified_count": 0,
+            "unmatched_count": 0,
+            "segments": [],
+            "credit_exhausted_midway": False,
+            "credit_message": None,
+            "credit_estimation": None,
+            "cancelled": False,
+            "statusMessage": "Scanning started..."
+        }
 
-        # Inspect start page of each chunk in parallel
-        start_pages_info = [page_data[c[0]] for c in chunks]
-        inspections_by_pnum = {}
-        with ThreadPoolExecutor(max_workers=min(5, len(chunks) or 1)) as executor:
-            futures = {executor.submit(_inspect_page, p_info): p_info["page_num"] for p_info in start_pages_info}
-            for fut in as_completed(futures):
-                try:
-                    res = fut.result()
-                    inspections_by_pnum[res["page_num"]] = res
-                except Exception as ex:
-                    print(f"[split_multi_student_pdf] Future error: {ex}")
-
-        # Check if credit exhaustion was detected during page inspection
-        exhausted_insp = next((insp for insp in inspections_by_pnum.values() if insp.get("credit_exhausted")), None)
-        any_credit_exhausted = bool(exhausted_insp)
-        if any_credit_exhausted and split_inst_id:
-            try:
-                from others.ai_credit_notifications import AICreditNotificationManager
-                AICreditNotificationManager().create_notification(
-                    institute_id=split_inst_id,
-                    event_type="EXHAUSTED",
-                    severity="critical",
-                    title="AI Evaluation - Insufficient Credits",
-                    message="AI credits ran out while scanning multi-student PDF. Matched student papers were preserved; remaining sheets are marked as Unmatched.",
-                    credits_amount=0,
-                    remaining_credits=0
-                )
-            except Exception as _notif_err:
-                print(f"[split_multi_student_pdf] Bell notification error: {_notif_err}", flush=True)
-
-        for s_idx, (start_idx, end_idx) in enumerate(chunks):
-            start_pnum = start_idx + 1
-            insp = inspections_by_pnum.get(start_pnum, {})
-            u_id = insp.get("user_id")
-            s_name = insp.get("student_name")
-            r_no = insp.get("roll_no")
-            is_m = bool(insp.get("matched"))
-            conf = insp.get("confidence", 85 if is_m else 0)
-
-            # Only fallback to roster sequence if credits are healthy AND user hasn't exhausted
-            if not is_m and not any_credit_exhausted and s_idx < len(students_roster):
-                fallback_st = students_roster[s_idx]
-                u_id = fallback_st.get("user_id")
-                s_name = fallback_st.get("name")
-                r_no = fallback_st.get("roll_no")
-                is_m = True
-                conf = 75
-                insp["matched_by"] = f"Assigned by sequence (Page {start_pnum})"
-            elif not is_m:
-                u_id = None
-                s_name = f"Student not identified (Pages {start_idx + 1}–{end_idx + 1})"
-                r_no = ""
-                is_m = False
-                conf = 0
-                insp["matched_by"] = "Unmatched – AI credits exhausted" if any_credit_exhausted else "Unmatched"
-
-            chunk_pages = list(range(start_idx + 1, end_idx + 2))
-            segments.append({
-                "segment_index": s_idx,
-                "start_page": start_idx + 1,
-                "end_page": end_idx + 1,
-                "page_numbers": chunk_pages,
-                "total_pages": (end_idx - start_idx + 1),
-                "user_id": u_id,
-                "student_name": s_name or f"Student (Pages {start_idx + 1}-{end_idx + 1})",
-                "roll_no": r_no or "",
-                "is_matched": is_m,
-                "confidence": conf,
-                "matched_by": insp.get("matched_by", "Fixed page boundary"),
-                "thumbnail_url": page_data[start_idx]["thumb_b64"]
-            })
-    else:
-        # Dynamic Auto-detect boundaries
-        inspections_by_pnum = {}
-        with ThreadPoolExecutor(max_workers=min(5, total_pages)) as executor:
-            futures = {executor.submit(_inspect_page, p_info): p_info["page_num"] for p_info in page_data}
-            for fut in as_completed(futures):
-                try:
-                    res = fut.result()
-                    inspections_by_pnum[res["page_num"]] = res
-                except Exception as ex:
-                    print(f"[split_multi_student_pdf] Future error: {ex}")
-
-        # Check if credit exhaustion was detected during page inspection
-        exhausted_insp = next((insp for insp in inspections_by_pnum.values() if insp.get("credit_exhausted")), None)
-        any_credit_exhausted = bool(exhausted_insp)
-        if any_credit_exhausted and split_inst_id:
-            try:
-                from others.ai_credit_notifications import AICreditNotificationManager
-                AICreditNotificationManager().create_notification(
-                    institute_id=split_inst_id,
-                    event_type="EXHAUSTED",
-                    severity="critical",
-                    title="AI Evaluation - Insufficient Credits",
-                    message="AI credits ran out while scanning multi-student PDF. Matched student papers were preserved; remaining sheets are marked as Unmatched.",
-                    credits_amount=0,
-                    remaining_credits=0
-                )
-            except Exception as _notif_err:
-                print(f"[split_multi_student_pdf] Bell notification error: {_notif_err}", flush=True)
-
-        # Detect typical pages per student from identified start pages
-        start_page_indices = [
-            p_idx for p_idx in range(total_pages)
-            if inspections_by_pnum.get(p_idx + 1, {}).get("is_start") and (
-                inspections_by_pnum.get(p_idx + 1, {}).get("user_id") or
-                inspections_by_pnum.get(p_idx + 1, {}).get("student_name")
-            )
-        ]
-        typical_pages = 4
-        if len(start_page_indices) >= 2:
-            diffs = [start_page_indices[i] - start_page_indices[i-1] for i in range(1, len(start_page_indices)) if start_page_indices[i] > start_page_indices[i-1]]
-            if diffs:
-                typical_pages = max(1, min(diffs))
-        elif fixed_pages:
-            typical_pages = fixed_pages
-
-        # Group all pages across the PDF by student (Merges multi-page papers for each student)
-        student_page_groups = {}  # key -> dict with student info and list of page indices
-        unmatched_pages = []
-        last_known_key = None
-
-        for p_idx in range(total_pages):
-            pnum = p_idx + 1
-            insp = inspections_by_pnum.get(pnum, {})
-            uid = insp.get("user_id")
-            roll = str(insp.get("roll_no") or "").strip().lower()
-            name = str(insp.get("student_name") or "").strip()
-            is_m = bool(insp.get("matched"))
-            is_start = bool(insp.get("is_start"))
-
-            # Unique key per student: user_id > roll_no > name
-            st_key = str(uid) if uid else (roll if roll else (name.lower() if name else None))
-
-            if st_key and (is_start or st_key not in student_page_groups):
-                last_known_key = st_key
-                if st_key not in student_page_groups:
-                    student_page_groups[st_key] = {
-                        "user_id": uid,
-                        "student_name": name or f"Student (Roll {roll})",
-                        "roll_no": insp.get("roll_no") or "",
-                        "is_matched": is_m,
-                        "confidence": insp.get("confidence", 90 if is_m else 0),
-                        "matched_by": insp.get("matched_by", f"Detected on Page {pnum}"),
-                        "pages": [p_idx],
-                    }
-                else:
-                    student_page_groups[st_key]["pages"].append(p_idx)
-            elif last_known_key and last_known_key in student_page_groups and len(student_page_groups[last_known_key]["pages"]) < typical_pages:
-                # Only attach if student hasn't reached the typical page count (prevents dumping remaining pages onto one student)
-                student_page_groups[last_known_key]["pages"].append(p_idx)
-            else:
-                last_known_key = None
-                unmatched_pages.append(p_idx)
-
-        # Keep all unmatched pages together as ONE single unbroken block
-        # (Does not guess page counts; preserves the true student papers without cutting them in half)
-        if unmatched_pages:
-            first_up = unmatched_pages[0] + 1
-            last_up = unmatched_pages[-1] + 1
-            p_label = f"Pages {first_up}–{last_up}" if first_up != last_up else f"Page {first_up}"
-            u_key = f"unmatched_remaining_{first_up}_{last_up}"
-            student_page_groups[u_key] = {
-                "user_id": None,
-                "student_name": f"Student not identified ({p_label})",
-                "roll_no": "",
-                "is_matched": False,
-                "confidence": 0,
-                "matched_by": "Unmatched – AI credits exhausted" if any_credit_exhausted else "Unmatched",
-                "pages": unmatched_pages,
-            }
-
-        # 5. Extract and save sub-PDFs for each unique student combining ALL their pages
+    def _run_split_worker():
         segments = []
-        for s_idx, (st_key, s_data) in enumerate(student_page_groups.items()):
-            p_list = sorted(s_data["pages"])
-            sub_pdf_filename = f"segment_{s_idx}.pdf"
-            try:
-                sub_doc = fitz.open()
-                for p_i in p_list:
-                    sub_doc.insert_pdf(doc, from_page=p_i, to_page=p_i)
-                sub_doc.save(os.path.join(temp_dir, sub_pdf_filename))
-                sub_doc.close()
-            except Exception as split_err:
-                print(f"[split_multi_student_pdf] Error splitting segment {s_idx}: {split_err}")
+        any_credit_exhausted = False
 
-            first_p = p_list[0] + 1
-            last_p = p_list[-1] + 1
-            page_nums = [p + 1 for p in p_list]
-            segments.append({
-                "segment_index": s_idx,
-                "start_page": first_p,
-                "end_page": last_p,
-                "page_numbers": page_nums,
-                "total_pages": len(p_list),  # e.g. 2 pages for Ben
-                "user_id": s_data["user_id"],
-                "student_name": s_data["student_name"],
-                "roll_no": s_data["roll_no"],
-                "is_matched": s_data["is_matched"],
-                "confidence": s_data["confidence"],
-                "matched_by": s_data["matched_by"],
-                "sub_pdf_file": sub_pdf_filename,
-                "thumbnail_url": page_data[p_list[0]]["thumb_b64"],
-            })
+        def _is_cancelled():
+            with _SPLIT_JOBS_LOCK:
+                return bool(_SPLIT_JOBS.get(batch_id, {}).get("cancelled"))
 
-    doc.close()
+        def _update_live_progress(seg_list=None, scanned_delta=0):
+            with _SPLIT_JOBS_LOCK:
+                job = _SPLIT_JOBS.get(batch_id)
+                if not job:
+                    return
+                if scanned_delta:
+                    job["scanned_pages"] += scanned_delta
+                if seg_list is not None:
+                    job["segments"] = list(seg_list)
+                    matched_cnt = sum(1 for s in seg_list if s.get("is_matched"))
+                    job["total_students"] = len(seg_list)
+                    job["identified_count"] = matched_cnt
+                    job["unmatched_count"] = len(seg_list) - matched_cnt
 
-    # Save manifest for confirmation step
-    manifest_data = {
-        "batch_id": batch_id,
-        "exam_id": str(exam_id),
-        "total_pages": total_pages,
-        "created_at": datetime.utcnow().isoformat(),
-        "segments": segments
-    }
-    with open(os.path.join(temp_dir, "manifest.json"), "w", encoding="utf-8") as mf:
-        json.dump(manifest_data, mf, indent=2)
+        try:
+            if fixed_pages:
+                # Fixed pages chunking (e.g. 1 page per student or 2 pages per student)
+                chunks = []
+                for start_idx in range(0, total_pages, fixed_pages):
+                    end_idx = min(start_idx + fixed_pages - 1, total_pages - 1)
+                    chunks.append((start_idx, end_idx))
 
-    # Persist split PDFs and manifest to GCS so they survive shutdowns/restarts
-    try:
-        from others.gcs_service import gcs_storage
-        if gcs_storage.is_gcs_active():
-            for seg in segments:
-                seg_idx = seg.get("segment_index")
-                seg_fname = f"segment_{seg_idx}.pdf"
-                seg_fpath = os.path.join(temp_dir, seg_fname)
-                if os.path.exists(seg_fpath):
-                    with open(seg_fpath, "rb") as sf:
-                        gcs_storage.upload_media(
-                            file_bytes=sf.read(),
-                            filename=seg_fname,
-                            exact_object_path=f"split_batches/{exam_id}/{batch_id}/{seg_fname}",
-                            expected_type="pdf",
+                chunk_by_start_pnum = {c[0] + 1: (idx, c[0], c[1]) for idx, c in enumerate(chunks)}
+                start_pages_info = [page_data[c[0]] for c in chunks]
+                inspections_by_pnum = {}
+                live_segments_map = {}
+
+                with ThreadPoolExecutor(max_workers=min(5, len(chunks) or 1)) as executor:
+                    futures = {executor.submit(_inspect_page, p_info): p_info["page_num"] for p_info in start_pages_info}
+                    for fut in as_completed(futures):
+                        if _is_cancelled():
+                            break
+                        try:
+                            insp = fut.result()
+                            pnum = insp["page_num"]
+                            inspections_by_pnum[pnum] = insp
+                            if insp.get("credit_exhausted"):
+                                any_credit_exhausted = True
+
+                            s_idx, start_idx, end_idx = chunk_by_start_pnum[pnum]
+                            u_id = insp.get("user_id")
+                            s_name = insp.get("student_name")
+                            r_no = insp.get("roll_no")
+                            is_m = bool(insp.get("matched"))
+                            conf = insp.get("confidence", 85 if is_m else 0)
+
+                            # Only fallback to roster sequence if credits are healthy AND user hasn't exhausted
+                            if not is_m and not any_credit_exhausted and s_idx < len(students_roster):
+                                fallback_st = students_roster[s_idx]
+                                u_id = fallback_st.get("user_id")
+                                s_name = fallback_st.get("name")
+                                r_no = fallback_st.get("roll_no")
+                                is_m = True
+                                conf = 75
+                                insp["matched_by"] = f"Assigned by sequence (Page {pnum})"
+                            elif not is_m:
+                                u_id = None
+                                s_name = f"Student not identified (Pages {start_idx + 1}–{end_idx + 1})"
+                                r_no = ""
+                                is_m = False
+                                conf = 0
+                                insp["matched_by"] = "Unmatched – AI credits exhausted" if any_credit_exhausted else "Unmatched"
+
+                            chunk_pages = list(range(start_idx + 1, end_idx + 2))
+                            live_segments_map[s_idx] = {
+                                "segment_index": s_idx,
+                                "start_page": start_idx + 1,
+                                "end_page": end_idx + 1,
+                                "page_numbers": chunk_pages,
+                                "total_pages": (end_idx - start_idx + 1),
+                                "user_id": u_id,
+                                "student_name": s_name or f"Student (Pages {start_idx + 1}-{end_idx + 1})",
+                                "roll_no": r_no or "",
+                                "is_matched": is_m,
+                                "confidence": conf,
+                                "matched_by": insp.get("matched_by", "Fixed page boundary"),
+                                "thumbnail_url": page_data[start_idx]["thumb_b64"]
+                            }
+                            ordered_live = [live_segments_map[k] for k in sorted(live_segments_map.keys())]
+                            _update_live_progress(seg_list=ordered_live, scanned_delta=1)
+                        except Exception as ex:
+                            print(f"[split_multi_student_pdf] Future error: {ex}")
+                            _update_live_progress(scanned_delta=1)
+
+                if _is_cancelled():
+                    doc.close()
+                    return
+
+                if any_credit_exhausted and split_inst_id:
+                    try:
+                        from others.ai_credit_notifications import AICreditNotificationManager
+                        AICreditNotificationManager().create_notification(
+                            institute_id=split_inst_id,
+                            event_type="EXHAUSTED",
+                            severity="critical",
+                            title="AI Evaluation - Insufficient Credits",
+                            message="AI credits ran out while scanning multi-student PDF. Matched student papers were preserved; remaining sheets are marked as Unmatched.",
+                            credits_amount=0,
+                            remaining_credits=0
                         )
-            manifest_data["original_filename"] = uploaded_file.filename if 'uploaded_file' in locals() and uploaded_file else "multistudent.pdf"
-            gcs_storage.upload_media(
-                file_bytes=json.dumps(manifest_data, indent=2).encode("utf-8"),
-                filename="latest_batch.json",
-                exact_object_path=f"split_batches/{exam_id}/latest_batch.json",
-                expected_type="any",
-            )
-    except Exception as gcs_split_err:
-        print(f"[split_multi_student_pdf] GCS backup warning: {gcs_split_err}")
+                    except Exception as _notif_err:
+                        print(f"[split_multi_student_pdf] Bell notification error: {_notif_err}", flush=True)
 
-    matched_count = sum(1 for s in segments if s.get("is_matched") and s.get("user_id"))
-    unmatched_count = len(segments) - matched_count
+                segments = [live_segments_map[k] for k in sorted(live_segments_map.keys())]
+            else:
+                # Dynamic Auto-detect boundaries
+                inspections_by_pnum = {}
+                live_matched_by_key = {}
 
-    credit_estimation = None
-    try:
-        from others.ai_credits import AICreditManager
-        target_inst = split_inst_id
-        if not target_inst:
-            target_inst = AICreditManager.resolve_institute_id(
-                request_obj=request,
-                explicit_inst_id=request.form.get("institute_id"),
-                exam_id=exam_id,
-                user_id=current_user
-            )
-        student_pages_list = [
-            {"user_id": s.get("user_id"), "student_name": s.get("student_name"), "pages": s.get("total_pages", 1)}
-            for s in segments
-        ]
-        credit_estimation = AICreditManager.calculate_evaluation_capacity(target_inst, student_pages_list)
-    except Exception as ce_err:
-        print(f"[split_multi_student_pdf] Credit capacity calc error: {ce_err}")
+                with ThreadPoolExecutor(max_workers=min(5, total_pages)) as executor:
+                    futures = {executor.submit(_inspect_page, p_info): p_info["page_num"] for p_info in page_data}
+                    for fut in as_completed(futures):
+                        if _is_cancelled():
+                            break
+                        try:
+                            insp = fut.result()
+                            pnum = insp["page_num"]
+                            inspections_by_pnum[pnum] = insp
+                            if insp.get("credit_exhausted"):
+                                any_credit_exhausted = True
 
-    is_capacity_exhausted = bool(credit_estimation and credit_estimation.get("has_allocation") and (credit_estimation.get("available_credits", 0) <= 0))
-    is_credit_exhausted_overall = any_credit_exhausted or is_capacity_exhausted
+                            uid = insp.get("user_id")
+                            roll = str(insp.get("roll_no") or "").strip().lower()
+                            name = str(insp.get("student_name") or "").strip()
+                            st_key = str(uid) if uid else (roll if roll else (name.lower() if name else None))
+
+                            if insp.get("matched") and st_key and st_key not in live_matched_by_key:
+                                live_matched_by_key[st_key] = {
+                                    "segment_index": len(live_matched_by_key),
+                                    "start_page": pnum,
+                                    "end_page": pnum,
+                                    "page_numbers": [pnum],
+                                    "total_pages": 1,
+                                    "user_id": uid,
+                                    "student_name": name or f"Student (Roll {roll})",
+                                    "roll_no": insp.get("roll_no") or "",
+                                    "is_matched": True,
+                                    "confidence": insp.get("confidence", 90),
+                                    "matched_by": insp.get("matched_by", f"Detected on Page {pnum}"),
+                                    "thumbnail_url": page_data[pnum - 1]["thumb_b64"],
+                                }
+                                _update_live_progress(seg_list=list(live_matched_by_key.values()), scanned_delta=1)
+                            else:
+                                _update_live_progress(scanned_delta=1)
+                        except Exception as ex:
+                            print(f"[split_multi_student_pdf] Future error: {ex}")
+                            _update_live_progress(scanned_delta=1)
+
+                if _is_cancelled():
+                    doc.close()
+                    return
+
+                if any_credit_exhausted and split_inst_id:
+                    try:
+                        from others.ai_credit_notifications import AICreditNotificationManager
+                        AICreditNotificationManager().create_notification(
+                            institute_id=split_inst_id,
+                            event_type="EXHAUSTED",
+                            severity="critical",
+                            title="AI Evaluation - Insufficient Credits",
+                            message="AI credits ran out while scanning multi-student PDF. Matched student papers were preserved; remaining sheets are marked as Unmatched.",
+                            credits_amount=0,
+                            remaining_credits=0
+                        )
+                    except Exception as _notif_err:
+                        print(f"[split_multi_student_pdf] Bell notification error: {_notif_err}", flush=True)
+
+                # Detect typical pages per student from identified start pages
+                start_page_indices = [
+                    p_idx for p_idx in range(total_pages)
+                    if inspections_by_pnum.get(p_idx + 1, {}).get("is_start") and (
+                        inspections_by_pnum.get(p_idx + 1, {}).get("user_id") or
+                        inspections_by_pnum.get(p_idx + 1, {}).get("student_name")
+                    )
+                ]
+                typical_pages = 4
+                if len(start_page_indices) >= 2:
+                    diffs = [start_page_indices[i] - start_page_indices[i-1] for i in range(1, len(start_page_indices)) if start_page_indices[i] > start_page_indices[i-1]]
+                    if diffs:
+                        typical_pages = max(1, min(diffs))
+                elif fixed_pages:
+                    typical_pages = fixed_pages
+
+                # Group all pages across the PDF by student (Merges multi-page papers for each student)
+                student_page_groups = {}
+                unmatched_pages = []
+                last_known_key = None
+
+                for p_idx in range(total_pages):
+                    pnum = p_idx + 1
+                    insp = inspections_by_pnum.get(pnum, {})
+                    uid = insp.get("user_id")
+                    roll = str(insp.get("roll_no") or "").strip().lower()
+                    name = str(insp.get("student_name") or "").strip()
+                    is_m = bool(insp.get("matched"))
+                    is_start = bool(insp.get("is_start"))
+
+                    st_key = str(uid) if uid else (roll if roll else (name.lower() if name else None))
+
+                    if st_key and (is_start or st_key not in student_page_groups):
+                        last_known_key = st_key
+                        if st_key not in student_page_groups:
+                            student_page_groups[st_key] = {
+                                "user_id": uid,
+                                "student_name": name or f"Student (Roll {roll})",
+                                "roll_no": insp.get("roll_no") or "",
+                                "is_matched": is_m,
+                                "confidence": insp.get("confidence", 90 if is_m else 0),
+                                "matched_by": insp.get("matched_by", f"Detected on Page {pnum}"),
+                                "pages": [p_idx],
+                            }
+                        else:
+                            student_page_groups[st_key]["pages"].append(p_idx)
+                    elif last_known_key and last_known_key in student_page_groups and len(student_page_groups[last_known_key]["pages"]) < typical_pages:
+                        student_page_groups[last_known_key]["pages"].append(p_idx)
+                    else:
+                        last_known_key = None
+                        unmatched_pages.append(p_idx)
+
+                if unmatched_pages:
+                    first_up = unmatched_pages[0] + 1
+                    last_up = unmatched_pages[-1] + 1
+                    p_label = f"Pages {first_up}–{last_up}" if first_up != last_up else f"Page {first_up}"
+                    u_key = f"unmatched_remaining_{first_up}_{last_up}"
+                    student_page_groups[u_key] = {
+                        "user_id": None,
+                        "student_name": f"Student not identified ({p_label})",
+                        "roll_no": "",
+                        "is_matched": False,
+                        "confidence": 0,
+                        "matched_by": "Unmatched – AI credits exhausted" if any_credit_exhausted else "Unmatched",
+                        "pages": unmatched_pages,
+                    }
+
+                # 5. Extract and save sub-PDFs for each unique student combining ALL their pages
+                segments = []
+                for s_idx, (st_key, s_data) in enumerate(student_page_groups.items()):
+                    p_list = sorted(s_data["pages"])
+                    sub_pdf_filename = f"segment_{s_idx}.pdf"
+                    try:
+                        sub_doc = fitz.open()
+                        for p_i in p_list:
+                            sub_doc.insert_pdf(doc, from_page=p_i, to_page=p_i)
+                        sub_doc.save(os.path.join(temp_dir, sub_pdf_filename))
+                        sub_doc.close()
+                    except Exception as split_err:
+                        print(f"[split_multi_student_pdf] Error splitting segment {s_idx}: {split_err}")
+
+                    first_p = p_list[0] + 1
+                    last_p = p_list[-1] + 1
+                    page_nums = [p + 1 for p in p_list]
+                    segments.append({
+                        "segment_index": s_idx,
+                        "start_page": first_p,
+                        "end_page": last_p,
+                        "page_numbers": page_nums,
+                        "total_pages": len(p_list),
+                        "user_id": s_data["user_id"],
+                        "student_name": s_data["student_name"],
+                        "roll_no": s_data["roll_no"],
+                        "is_matched": s_data["is_matched"],
+                        "confidence": s_data["confidence"],
+                        "matched_by": s_data["matched_by"],
+                        "sub_pdf_file": sub_pdf_filename,
+                        "thumbnail_url": page_data[p_list[0]]["thumb_b64"],
+                    })
+
+            doc.close()
+
+            # Save manifest for confirmation step
+            manifest_data = {
+                "batch_id": batch_id,
+                "exam_id": str(exam_id),
+                "total_pages": total_pages,
+                "created_at": datetime.utcnow().isoformat(),
+                "segments": segments
+            }
+            with open(os.path.join(temp_dir, "manifest.json"), "w", encoding="utf-8") as mf:
+                json.dump(manifest_data, mf, indent=2)
+
+            # Persist split PDFs and manifest to GCS so they survive shutdowns/restarts
+            try:
+                from others.gcs_service import gcs_storage
+                if gcs_storage.is_gcs_active():
+                    for seg in segments:
+                        seg_idx = seg.get("segment_index")
+                        seg_fname = f"segment_{seg_idx}.pdf"
+                        seg_fpath = os.path.join(temp_dir, seg_fname)
+                        if os.path.exists(seg_fpath):
+                            with open(seg_fpath, "rb") as sf:
+                                gcs_storage.upload_media(
+                                    file_bytes=sf.read(),
+                                    filename=seg_fname,
+                                    exact_object_path=f"split_batches/{exam_id}/{batch_id}/{seg_fname}",
+                                    expected_type="pdf",
+                                )
+                    manifest_data["original_filename"] = original_filename
+                    gcs_storage.upload_media(
+                        file_bytes=json.dumps(manifest_data, indent=2).encode("utf-8"),
+                        filename="latest_batch.json",
+                        exact_object_path=f"split_batches/{exam_id}/latest_batch.json",
+                        expected_type="any",
+                    )
+            except Exception as gcs_split_err:
+                print(f"[split_multi_student_pdf] GCS backup warning: {gcs_split_err}")
+
+            matched_count = sum(1 for s in segments if s.get("is_matched") and s.get("user_id"))
+            unmatched_count = len(segments) - matched_count
+
+            credit_estimation = None
+            try:
+                from others.ai_credits import AICreditManager
+                target_inst = split_inst_id
+                if not target_inst:
+                    target_inst = AICreditManager.resolve_institute_id(
+                        explicit_inst_id=None,
+                        exam_id=exam_id,
+                        user_id=getattr(current_user, "user_id", None) if current_user else None
+                    )
+                student_pages_list = [
+                    {"user_id": s.get("user_id"), "student_name": s.get("student_name"), "pages": s.get("total_pages", 1)}
+                    for s in segments
+                ]
+                credit_estimation = AICreditManager.calculate_evaluation_capacity(target_inst, student_pages_list)
+            except Exception as ce_err:
+                print(f"[split_multi_student_pdf] Credit capacity calc error: {ce_err}")
+
+            is_capacity_exhausted = bool(credit_estimation and credit_estimation.get("has_allocation") and (credit_estimation.get("available_credits", 0) <= 0))
+            is_credit_exhausted_overall = any_credit_exhausted or is_capacity_exhausted
+
+            with _SPLIT_JOBS_LOCK:
+                job = _SPLIT_JOBS.get(batch_id)
+                if job and not job.get("cancelled"):
+                    job.update({
+                        "status": True,
+                        "job_status": "completed",
+                        "total_students": len(segments),
+                        "identified_count": matched_count,
+                        "unmatched_count": unmatched_count,
+                        "credit_exhausted_midway": is_credit_exhausted_overall,
+                        "credit_message": "AI credits were exhausted during scanning. Matched sheets were preserved; remaining sheets are marked as Unmatched." if is_credit_exhausted_overall else None,
+                        "segments": segments,
+                        "credit_estimation": credit_estimation,
+                        "statusMessage": "Completed"
+                    })
+        except Exception as worker_err:
+            print(f"[split_multi_student_pdf] Worker error: {worker_err}", flush=True)
+            try:
+                doc.close()
+            except Exception:
+                pass
+            with _SPLIT_JOBS_LOCK:
+                job = _SPLIT_JOBS.get(batch_id)
+                if job:
+                    job["status"] = False
+                    job["job_status"] = "error"
+                    job["statusMessage"] = str(worker_err)
+
+    threading.Thread(target=_run_split_worker, daemon=True).start()
 
     return {
         "status": True,
+        "job_status": "scanning",
         "batch_id": batch_id,
-        "total_pages": total_pages,
-        "total_students": len(segments),
-        "identified_count": matched_count,
-        "unmatched_count": unmatched_count,
-        "credit_exhausted_midway": is_credit_exhausted_overall,
-        "credit_message": "AI credits were exhausted during scanning. Matched sheets were preserved; remaining sheets are marked as Unmatched." if is_credit_exhausted_overall else None,
-        "segments": segments,
-        "credit_estimation": credit_estimation
-    }, 200
+        "total_pages": total_pages
+    }, 202
 
 
 def confirm_and_enqueue_split_evaluations(request, current_user=None):

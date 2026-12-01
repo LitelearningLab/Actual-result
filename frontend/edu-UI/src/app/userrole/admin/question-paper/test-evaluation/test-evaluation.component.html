@@ -420,7 +420,7 @@
                 <span class="tray-title">Uploaded Answer Sheets ({{ bulkFiles.length }})</span>
                 <span class="tray-stats-badge">
                   <ng-container *ngIf="isScanningBulkFiles">
-                    {{ matchedCount }} matched &bull; scanning...
+                    {{ matchedCount }} matched &bull; {{ unmatchedCount }} unmatched &bull; scanning...
                   </ng-container>
                   <ng-container *ngIf="!isScanningBulkFiles">
                     {{ matchedCount }} matched &bull; {{ unmatchedCount }} unmatched
