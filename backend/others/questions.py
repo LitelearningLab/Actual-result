@@ -2392,6 +2392,7 @@ def extract_questions_from_paper(request):
             "   - Set sub_heading to the section description or marks formula (e.g. 'Objective Type Questions (1 Mark Each)', 'Very Short Answer Questions (2 Marks Each)', 'Short Answer Questions (3 Marks Each)', 'Long Answer Questions (5 Marks Each)', 'Case-Based Questions (4 Marks Each)', 'Map Skill Based Question (2 Marks)').\n"
             "   - Set 'question_type': 'objective' for sections with 1-mark multiple choice questions; 'descriptive' for short answer, long answer, case-based, and map questions.\n"
             "   - Set 'marks_per_q' for the section (e.g. 1, 2, 3, 4, 5).\n"
+            "   - Set 'max_questions_to_answer' to an integer ONLY if the section allows choice (e.g. 'Answer Any FOUR Questions', 'Attempt any 5 out of 6', '4*5=20' -> 4); otherwise set it to null when all questions in the section are compulsory.\n"
             "   - Each question must have its accurate 'marks' (e.g. 1, 2, 3, 4, 5).\n"
             "7. PRESERVE DATA TABLES, CHARTS & SCHEDULES EXACTLY:\n"
             "   - When a question contains a data table, schedule, account statement, balance sheet, or financial statement (whether present in the text, detected table grids, or visible in page images):\n"
@@ -2420,6 +2421,7 @@ def extract_questions_from_paper(request):
             "      \"sub_heading\": \"Objective Type Questions (1 Mark Each)\",\n"
             "      \"question_type\": \"objective\",\n"
             "      \"marks_per_q\": 1,\n"
+            "      \"max_questions_to_answer\": null,\n"
             "      \"questions\": [\n"
             "        {\n"
             "          \"question\": \"Choose the correctly matched pair from the following (Book — Author):\",\n"
@@ -2443,6 +2445,7 @@ def extract_questions_from_paper(request):
             "      \"sub_heading\": \"Very Short Answer Questions (2 Marks Each)\",\n"
             "      \"question_type\": \"descriptive\",\n"
             "      \"marks_per_q\": 2,\n"
+            "      \"max_questions_to_answer\": null,\n"
             "      \"questions\": [\n"
             "        {\n"
             "          \"question\": \"How did the European empire expand into America in the 16th century? Explain.\",\n"
@@ -2556,6 +2559,7 @@ def extract_questions_from_paper(request):
             curr_sub_heading = sec.get("sub_heading") or f"Answer all questions in {curr_sec_name}."
             curr_sec_type = sec.get("question_type")
             curr_marks_per_q = sec.get("marks_per_q")
+            curr_max_q = sec.get("max_questions_to_answer")
             curr_qs = []
 
             for q in (sec.get("questions") or []):
@@ -2567,11 +2571,13 @@ def extract_questions_from_paper(request):
                         "sub_heading": curr_sub_heading,
                         "question_type": curr_sec_type,
                         "marks_per_q": curr_marks_per_q,
+                        "max_questions_to_answer": curr_max_q,
                         "questions": curr_qs
                     })
                     curr_sec_letter = sec_match.group(1).upper()
                     curr_sec_name = f"Section {curr_sec_letter}"
                     curr_sub_heading = f"Answer all questions in {curr_sec_name}."
+                    curr_max_q = None
                     curr_qs = []
                     clean_text = sec_match.group(2).strip()
                     if clean_text:
@@ -2588,6 +2594,7 @@ def extract_questions_from_paper(request):
                     "sub_heading": curr_sub_heading,
                     "question_type": curr_sec_type,
                     "marks_per_q": curr_marks_per_q,
+                    "max_questions_to_answer": curr_max_q,
                     "questions": curr_qs
                 })
 
@@ -2815,11 +2822,22 @@ def extract_questions_from_paper(request):
                     "media": q_media_list
                 })
                 total_questions_count += 1
-                calculated_total_marks += q_marks
 
             # Infer marks per question for section if uniform
             unique_marks = list({q["marks"] for q in sec_questions})
             marks_per_q = unique_marks[0] if len(unique_marks) == 1 else (sec.get("marks_per_q") or 1)
+
+            raw_max_q = sec.get("max_questions_to_answer")
+            max_q_val = None
+            if raw_max_q is not None and str(raw_max_q).strip() != "":
+                try:
+                    parsed_max_q = int(float(raw_max_q))
+                    if 0 < parsed_max_q < len(sec_questions):
+                        max_q_val = parsed_max_q
+                except (TypeError, ValueError):
+                    max_q_val = None
+            effective_qs = sec_questions[:max_q_val] if max_q_val else sec_questions
+            calculated_total_marks += sum(q["marks"] for q in effective_qs)
 
             formatted_sections.append({
                 "name": sec_name,
@@ -2828,6 +2846,7 @@ def extract_questions_from_paper(request):
                 "question_type": sec_type,
                 "order_number": sec_idx,
                 "targetCount": len(sec_questions),
+                "max_questions_to_answer": max_q_val,
                 "marksPerQ": marks_per_q,
                 "questions": sec_questions
             })

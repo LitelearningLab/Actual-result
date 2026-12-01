@@ -847,7 +847,7 @@
                       <mat-icon class="check-icon" *ngIf="st.status === 'Completed'">check</mat-icon>
                       <span>{{ st.statusPhase }}</span>
                     </span>
-                    <span class="st-progress-count" *ngIf="st.totalQuestions > 0">{{ st.completedQuestions }} / {{ st.totalQuestions }} Qs</span>
+                    <span class="st-progress-count" *ngIf="st.status === 'Completed' && st.totalQuestions > 0">{{ st.completedQuestions }} / {{ st.totalQuestions }} Qs</span>
                   </div>
                 </div>
 
@@ -960,15 +960,23 @@
           </div>
 
           <button type="button" class="btn-refresh-solid" [disabled]="isRefreshingTable" (click)="refreshTableOnly()" title="Refresh table records">
-            <mat-icon [class.mini-spin-icon]="isRefreshingTable">refresh</mat-icon>
-            <span>{{ isRefreshingTable ? 'Refreshing...' : 'Refresh' }}</span>
+            <mat-icon>refresh</mat-icon>
+            <span>Refresh</span>
           </button>
         </div>
       </div>
 
       <!-- Unified Student Evaluation Table -->
       <div class="table-card bulk-table-card">
-        <div class="table-responsive">
+        <div *ngIf="isRefreshingTable" class="paper-eval-loader" role="status"
+          aria-live="polite" aria-label="Loading paper evaluations">
+          <div class="paper-eval-loader-ring" aria-hidden="true"></div>
+          <div class="paper-eval-loader-copy">
+            <h5>Loading Paper Evaluations</h5>
+            <p>Fetching student evaluation records...</p>
+          </div>
+        </div>
+        <div class="table-responsive" *ngIf="!isRefreshingTable">
           <table class="evaluation-table">
             <thead>
               <tr>

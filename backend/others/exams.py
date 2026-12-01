@@ -5520,7 +5520,7 @@ def finalize_student_evaluation(request, current_user=None):
 
 
 def process_single_student_answer_sheet(
-    exam_id, user_id, file_items, replace=True, current_user=None, on_progress=None, schedule_id=None, institute_id=None
+    exam_id, user_id, file_items, replace=True, current_user=None, on_progress=None, schedule_id=None, institute_id=None, cancel_check=None
 ):
     """
     Core function to process and AI-evaluate a single student's answer sheet.
@@ -6166,11 +6166,239 @@ def process_single_student_answer_sheet(
 
             try:
                 import httpx
+                import threading
                 from others.llm import (
                     vision_detect_question_anchors,
                     vision_evaluate_answersheet,
                     openai_client,
                 )
+
+                def _persist_single_question(q_session, qid_str, ev_override=None):
+                    """Persist a single question's evaluation and review comments atomically."""
+                    q_num_local = exam_q_num_by_qid.get(qid_str) or 1
+                    try:
+                        # Clean previous review comments strictly for this attempt and this question_id
+                        q_session.query(ExamReviewComments).filter(
+                            func.cast(ExamReviewComments.attempt_id, String) == str(attempt_id),
+                            func.cast(ExamReviewComments.question_id, String) == str(qid_str)
+                        ).delete(synchronize_session=False)
+
+                        q_obj = (
+                            q_session.query(Question)
+                            .filter(func.cast(Question.question_id, String) == qid_str)
+                            .first()
+                        )
+                        q_marks = float(q_obj.marks or 1.0) if q_obj else 1.0
+                        q_type = str(getattr(q_obj, "question_type", "")).lower() if q_obj else ""
+                        is_objective = q_type not in ("descriptive", "paragraph")
+
+                        existing_ans = (
+                            q_session.query(Answer)
+                            .filter(
+                                func.cast(Answer.attempt_id, String) == str(attempt_id),
+                                func.cast(Answer.question_id, String) == qid_str,
+                            )
+                            .first()
+                        )
+
+                        q_num_local = exam_q_num_by_qid.get(qid_str)
+                        is_detected = (
+                            (q_num_local in detected_q_nums_set) if detected_q_nums_set else False
+                        )
+                        is_uncertain = (
+                            (q_num_local in uncertain_q_nums_set) if uncertain_q_nums_set else False
+                        )
+                        if ev_override is not None:
+                            ev = ev_override if is_detected else None
+                        else:
+                            ev = evaluations_by_qid.get(qid_str) if is_detected else None
+                        manual_review = 1 if (is_uncertain and not ev) else 0
+
+                        is_ignored_flag = 1 if qid_str in ignored_qids_set else 0
+                        matched_opt_id = None
+                        if is_ignored_flag:
+                            awarded = 0.0
+                            is_corr = 0
+                            is_val = 1
+                            manual_review = 0
+                            conf = 95
+                            limit_num = ignored_limit_by_qid.get(qid_str)
+                            fb = (
+                                f"Ignored: Exceeded section maximum attemptable questions limit ({limit_num})."
+                                if limit_num
+                                else "Ignored: Exceeded section maximum attemptable questions limit."
+                            )
+                            detected_pages = pages_by_qnum.get(q_num_local) or []
+                            student_snippet = ""
+                        elif is_objective:
+                            student_snippet = ev.get("student_answer_snippet", "").strip() if ev else ""
+                            detected_pages = (
+                                detected_pages_by_qid.get(qid_str)
+                                or pages_by_qnum.get(q_num_local)
+                                or (ev.get("detected_on_pages") if ev else [])
+                                or []
+                            )
+                            conf = int(ev.get("ai_confidence", 0)) if (ev and ev.get("ai_confidence") is not None) else 0
+
+                            if is_detected and ev:
+                                awarded = min(max(0.0, float(ev.get("suggested_marks", 0.0) or 0.0)), q_marks)
+                                is_corr = int(ev.get("is_correct", 0))
+                                fb = ev.get("feedback", "")
+                                manual_review = 1 if (is_uncertain or int(ev.get("manual_review_required", 0)) == 1) else 0
+                                is_val = 1
+
+                                if is_corr == 1:
+                                    selected_letter = str(ev.get("selected_option_letter") or "").strip().lower()
+                                    matched_opt_id = opt_id_by_letter_by_qid.get(qid_str, {}).get(selected_letter)
+                                else:
+                                    matched_opt_id = None
+                            else:
+                                awarded = 0.0
+                                is_corr = 0
+                                manual_review = 1 if is_uncertain else 0
+                                is_val = 1
+                                fb = "Question was not attempted or not found on the uploaded answer sheet."
+                        elif is_detected and ev:
+                            awarded = min(max(0.0, float(ev.get("suggested_marks", 0.0) or 0.0)), q_marks)
+                            conf = int(ev.get("ai_confidence", 0))
+                            fb = ev.get("feedback") or ""
+                            is_corr = int(
+                                ev.get(
+                                    "is_correct", 1 if awarded >= q_marks and q_marks > 0 else 0
+                                )
+                            )
+                            is_val = 1
+                            detected_pages = (
+                                detected_pages_by_qid.get(qid_str)
+                                or pages_by_qnum.get(q_num_local)
+                                or ev.get("detected_on_pages")
+                                or []
+                            )
+                            student_snippet = ev.get("student_answer_snippet", "") or ""
+                        else:
+                            awarded = min(max(0.0, float(ev.get("suggested_marks", 0.0) or 0.0)), q_marks) if ev else 0.0
+                            if ev and ev.get("ai_confidence") is not None:
+                                conf = int(ev["ai_confidence"])
+                            elif is_uncertain:
+                                conf = 30
+                                manual_review = 1
+                            elif detection_result and detection_result.get("status"):
+                                conf = 95
+                            else:
+                                conf = 20
+                                manual_review = 1
+                            fb = (ev.get("feedback") if ev and ev.get("feedback") else None) or "Question was not attempted or not found on the uploaded answer sheet."
+                            is_corr = int(ev.get("is_correct", 0)) if ev else 0
+                            is_val = 1
+                            detected_pages = (ev.get("detected_on_pages") if ev else []) or []
+                            manual_review = 1 if is_uncertain else 0
+                            student_snippet = (ev.get("student_answer_snippet") if ev else "") or ""
+
+                        meta_payload = json.dumps(
+                            {
+                                "detected_pages": detected_pages,
+                                "student_answer": format_math_for_display(student_snippet, is_math=is_math_exam),
+                            }
+                        )
+
+                        if existing_ans:
+                            existing_ans.marks_awarded = awarded
+                            existing_ans.ai_marks = awarded if is_val else None
+                            existing_ans.ai_confidence = conf
+                            existing_ans.feedback = fb
+                            existing_ans.is_validated = is_val
+                            existing_ans.is_correct = is_corr
+                            existing_ans.manual_review_required = manual_review
+                            existing_ans.is_ignored = is_ignored_flag
+                            existing_ans.written_answer = meta_payload
+                            if is_objective:
+                                existing_ans.selected_option_id = matched_opt_id
+                        else:
+                            ans = Answer(
+                                answer_id=str(uuid.uuid4()),
+                                attempt_id=str(attempt_id),
+                                schedule_id=attempt_schedule_id,
+                                user_id=user_id,
+                                question_id=qid_str,
+                                written_answer=meta_payload,
+                                marks_awarded=awarded,
+                                ai_marks=awarded if is_val else None,
+                                ai_confidence=conf,
+                                manual_review_required=manual_review,
+                                is_ignored=is_ignored_flag,
+                                feedback=fb,
+                                is_validated=is_val,
+                                is_correct=is_corr,
+                                selected_option_id=matched_opt_id if is_objective else None,
+                            )
+                            q_session.add(ans)
+
+                        if ev and not is_objective:
+                            for cat in ["missing", "incomplete", "incorrect"]:
+                                raw_cat_val = ev.get(cat)
+                                items = []
+                                default_lbl = "Correct" if cat == "incorrect" else ("Needed" if cat == "missing" else "Complete")
+                                if isinstance(raw_cat_val, str):
+                                    if raw_cat_val.strip().lower() not in ("none", "null", "n/a", ""):
+                                        for pt in raw_cat_val.split("|"):
+                                            pt = pt.strip()
+                                            if not pt or pt.lower() in ("none", "null", "n/a"):
+                                                continue
+                                            parts = re.split(rf"\b{default_lbl}\s*:\s*", pt, flags=re.IGNORECASE)
+                                            left_side = parts[0].strip() if len(parts) > 0 else pt
+                                            stmt_text = parts[1].strip() if len(parts) > 1 else ""
+                                            if ":" in left_side:
+                                                sub = left_side.split(":", 1)
+                                                top_text, iss_text = sub[0].strip(), sub[1].strip()
+                                                top_text = top_text.strip("() \t\n\r")
+                                            else:
+                                                top_text, iss_text = "", left_side
+                                            items.append({
+                                                "topic": top_text,
+                                                "issue": iss_text,
+                                                "label": default_lbl,
+                                                "statement": stmt_text
+                                            })
+                                elif isinstance(raw_cat_val, dict):
+                                    items = [raw_cat_val]
+                                elif isinstance(raw_cat_val, list):
+                                    items = raw_cat_val
+
+                                for item in items:
+                                    if not isinstance(item, dict):
+                                        continue
+                                    top = str(item.get("topic") or "").strip().strip("() \t\n\r")
+                                    iss = str(item.get("issue") or "").strip()
+                                    lbl = str(item.get("label") or default_lbl).strip()
+                                    stmt = str(item.get("statement") or "").strip()
+                                    if not iss and not stmt and not top:
+                                        continue
+                                    comment_text = f"({top}): {iss} {lbl}: {stmt}" if top and iss and stmt else (f"{top}: {iss}" if top and not stmt else (f"{iss} {lbl}: {stmt}" if stmt and iss else (iss or stmt or top)))
+                                    comment_text = comment_text[:255]
+                                    rc = ExamReviewComments(
+                                        comment_id=str(uuid.uuid4()),
+                                        attempt_id=str(attempt_id),
+                                        question_id=qid_str,
+                                        topic=top,
+                                        issue=iss,
+                                        label=lbl,
+                                        statement=stmt,
+                                        comment_text=comment_text,
+                                        category=cat,
+                                        reviewer_id=None,
+                                    )
+                                    q_session.add(rc)
+
+                        q_session.commit()
+                        return True, awarded, q_num_local, None
+                    except Exception as q_err:
+                        q_session.rollback()
+                        return False, 0.0, q_num_local, str(q_err)
+
+                stream_saved_qids = set()
+                stream_saved_lock = threading.Lock()
+                stream_counts = {"completed": 0, "failed": 0}
+                eval_target_qids_set = set()
 
                 client = openai_client()
                 paper_eval_timeout = httpx.Timeout(
@@ -6179,6 +6407,9 @@ def process_single_student_answer_sheet(
                     write=60.0,
                     pool=30.0,
                 )
+
+                if cancel_check and cancel_check():
+                    return {"status": False, "statusMessage": "Evaluation cancelled by user."}, 499
 
                 # Phase 1: Visually detect physically written question numbers (600s read timeout)
                 detection_result = vision_detect_question_anchors(
@@ -6248,11 +6479,18 @@ def process_single_student_answer_sheet(
                         for q in sec.get("questions", [])
                         if q.get("question_number") is not None
                     ]
+                    eval_target_qids_set = {
+                        str(q.get("question_id"))
+                        for sec in eval_sections
+                        for q in sec.get("questions", [])
+                        if q.get("question_id") is not None
+                    }
+                    paper_total_q_count = len(seen_qids_rubric) or len(all_exam_q_nums) or len(eval_target_q_nums) or 1
                     if on_progress:
                         try:
                             on_progress("questions_detected", {
                                 "user_id": str(user_id),
-                                "total_questions": len(eval_target_q_nums) or len(all_exam_q_nums),
+                                "total_questions": paper_total_q_count,
                                 "question_numbers": eval_target_q_nums or all_exam_q_nums,
                                 "detected_questions": sorted(detected_q_nums_set),
                             })
@@ -6261,30 +6499,85 @@ def process_single_student_answer_sheet(
 
                     ai_stream_completed = {"count": 0}
                     ai_stream_total = len(eval_target_q_nums) or len(all_exam_q_nums) or 1
+                    live_total_q_count = paper_total_q_count
 
                     def _on_ai_question_done(ev_obj):
-                        if not on_progress or not isinstance(ev_obj, dict):
+                        if cancel_check and cancel_check():
                             return
-                        qid_val = str(ev_obj.get("question_id") or "")
+                        if not isinstance(ev_obj, dict):
+                            return
+                        qid_val = str(ev_obj.get("question_id") or "").strip()
                         q_num_val = ev_obj.get("question_number") or exam_q_num_by_qid.get(qid_val)
                         ai_stream_completed["count"] += 1
+
+                        if on_progress:
+                            try:
+                                on_progress("question_ai_evaluated", {
+                                    "user_id": str(user_id),
+                                    "question_id": qid_val,
+                                    "question_number": q_num_val,
+                                    "completed": ai_stream_completed["count"],
+                                    "total": ai_stream_total,
+                                })
+                            except Exception:
+                                pass
+
+                        if not qid_val:
+                            return
+
+                        # Immediately persist this single question in its own short-lived DB session
+                        q_db = SQLiteDB()
+                        q_sess = q_db.connect()
+                        if not q_sess:
+                            return
+                        ok = False
+                        awarded_val = 0.0
+                        err_val = None
                         try:
-                            on_progress("question_ai_evaluated", {
-                                "user_id": str(user_id),
-                                "question_id": qid_val,
-                                "question_number": q_num_val,
-                                "completed": ai_stream_completed["count"],
-                                "total": ai_stream_total,
-                            })
-                        except Exception:
-                            pass
+                            ok, awarded_val, q_num_saved, err_val = _persist_single_question(
+                                q_sess, qid_val, ev_override=ev_obj
+                            )
+                            q_num_val = q_num_saved or q_num_val
+                        finally:
+                            q_db.close()
+
+                        with stream_saved_lock:
+                            if ok:
+                                stream_saved_qids.add(qid_val)
+                                stream_counts["completed"] += 1
+                            else:
+                                stream_counts["failed"] += 1
+                            comp_now = stream_counts["completed"]
+                            fail_now = stream_counts["failed"]
+
+                        if on_progress:
+                            try:
+                                payload = {
+                                    "user_id": str(user_id),
+                                    "question_id": qid_val,
+                                    "question_number": q_num_val,
+                                    "status": "Evaluated" if ok else "Failed",
+                                    "marks": round(awarded_val, 1) if ok else None,
+                                    "completed_questions": comp_now,
+                                    "failed_questions": fail_now,
+                                    "total_questions": live_total_q_count,
+                                }
+                                if not ok and err_val:
+                                    payload["error"] = err_val
+                                on_progress("question_saved", payload)
+                            except Exception as cb_err:
+                                print(f"[upload_answer_sheet] progress callback warning: {cb_err}")
+
+                    if cancel_check and cancel_check():
+                        return {"status": False, "statusMessage": "Evaluation cancelled by user."}, 499
 
                     ai_eval_result = vision_evaluate_answersheet(
                         client, eval_rubric, ai_page_inputs,
                         timeout=paper_eval_timeout,
                         institute_id=auth_inst_id, feature_name="Paper Evaluation", endpoint="/test-evaluation/upload-answer-sheet",
                         exam_id=eff_exam_id, schedule_id=eff_sched_id, test_type="paper",
-                        on_question_evaluated=_on_ai_question_done if on_progress else None,
+                        on_question_evaluated=_on_ai_question_done,
+                        cancel_check=cancel_check,
                     )
                     if not ai_eval_result or not ai_eval_result.get("status"):
                         raw_eval_err = (ai_eval_result or {}).get("error") or "AI evaluation failed."
@@ -6422,231 +6715,16 @@ def process_single_student_answer_sheet(
                     "statusMessage": "Evaluation attempt record not found. Please retry.",
                 }, 500
 
-            # Clean old review comments for this attempt before re-evaluating
-            # Persist genuine evaluation results question-by-question with individual atomic commits
-            completed_q_count = 0
-            failed_q_count = 0
-            total_q_count = len(seen_qids_rubric)
+            # Persist any remaining questions not already saved during AI streaming
+            completed_q_count = stream_counts["completed"]
+            failed_q_count = stream_counts["failed"]
+            total_q_count = len(seen_qids_rubric) or len(eval_target_qids_set)
 
             for qid_str in seen_qids_rubric:
-                q_num = exam_q_num_by_qid.get(qid_str) or 1
-                try:
-                    # Clean previous review comments strictly for this attempt and this question_id
-                    session.query(ExamReviewComments).filter(
-                        func.cast(ExamReviewComments.attempt_id, String) == str(attempt_id),
-                        func.cast(ExamReviewComments.question_id, String) == str(qid_str)
-                    ).delete(synchronize_session=False)
-
-                    q_obj = (
-                        session.query(Question)
-                        .filter(func.cast(Question.question_id, String) == qid_str)
-                        .first()
-                    )
-                    q_marks = float(q_obj.marks or 1.0) if q_obj else 1.0
-                    q_type = str(getattr(q_obj, "question_type", "")).lower() if q_obj else ""
-                    is_objective = q_type not in ("descriptive", "paragraph")
-
-                    existing_ans = (
-                        session.query(Answer)
-                        .filter(
-                            func.cast(Answer.attempt_id, String) == str(attempt_id),
-                            func.cast(Answer.question_id, String) == qid_str,
-                        )
-                        .first()
-                    )
-
-                    q_num = exam_q_num_by_qid.get(qid_str)
-                    is_detected = (
-                        (q_num in detected_q_nums_set) if detected_q_nums_set else False
-                    )
-                    is_uncertain = (
-                        (q_num in uncertain_q_nums_set) if uncertain_q_nums_set else False
-                    )
-                    ev = evaluations_by_qid.get(qid_str) if is_detected else None
-                    manual_review = 1 if (is_uncertain and not ev) else 0
-
-                    is_ignored_flag = 1 if qid_str in ignored_qids_set else 0
-                    matched_opt_id = None
-                    if is_ignored_flag:
-                        awarded = 0.0
-                        is_corr = 0
-                        is_val = 1
-                        manual_review = 0
-                        conf = 95
-                        limit_num = ignored_limit_by_qid.get(qid_str)
-                        fb = (
-                            f"Ignored: Exceeded section maximum attemptable questions limit ({limit_num})."
-                            if limit_num
-                            else "Ignored: Exceeded section maximum attemptable questions limit."
-                        )
-                        detected_pages = pages_by_qnum.get(q_num) or []
-                        student_snippet = ""
-                    elif is_objective:
-                        student_snippet = ev.get("student_answer_snippet", "").strip() if ev else ""
-                        detected_pages = (
-                            detected_pages_by_qid.get(qid_str)
-                            or pages_by_qnum.get(q_num)
-                            or (ev.get("detected_on_pages") if ev else [])
-                            or []
-                        )
-                        conf = int(ev.get("ai_confidence", 0)) if (ev and ev.get("ai_confidence") is not None) else 0
-
-                        if is_detected and ev:
-                            # 1. Trust the AI evaluation directly (No Python scoring)
-                            awarded = float(ev.get("suggested_marks", 0.0))
-                            is_corr = int(ev.get("is_correct", 0))
-                            fb = ev.get("feedback", "")
-                            manual_review = 1 if (is_uncertain or int(ev.get("manual_review_required", 0)) == 1) else 0
-                            is_val = 1
-
-                            # 2. Only select the option if both option and answer were verified correct (is_corr == 1)
-                            # If the value was different / contradictory (is_corr == 0), do NOT select any option
-                            if is_corr == 1:
-                                selected_letter = str(ev.get("selected_option_letter") or "").strip().lower()
-                                matched_opt_id = opt_id_by_letter_by_qid.get(qid_str, {}).get(selected_letter)
-                            else:
-                                matched_opt_id = None
-                        else:
-                            awarded = 0.0
-                            is_corr = 0
-                            manual_review = 1 if is_uncertain else 0
-                            is_val = 1
-                            fb = "Question was not attempted or not found on the uploaded answer sheet."
-                    elif is_detected and ev:
-                        awarded = float(ev.get("suggested_marks", 0.0))
-                        conf = int(ev.get("ai_confidence", 0))
-                        fb = ev.get("feedback") or ""
-                        is_corr = int(
-                            ev.get(
-                                "is_correct", 1 if awarded >= q_marks and q_marks > 0 else 0
-                            )
-                        )
-                        is_val = 1
-                        detected_pages = (
-                            detected_pages_by_qid.get(qid_str)
-                            or pages_by_qnum.get(q_num)
-                            or ev.get("detected_on_pages")
-                            or []
-                        )
-                        student_snippet = ev.get("student_answer_snippet", "") or ""
-                    else:
-                        # Question was in rubric but NOT physically detected in vision anchor detection -> Unattempted
-                        awarded = float(ev.get("suggested_marks", 0.0)) if ev else 0.0
-                        # Dynamic visual confidence from Phase 1 vision detection results:
-                        if ev and ev.get("ai_confidence") is not None:
-                            conf = int(ev["ai_confidence"])
-                        elif is_uncertain:
-                            conf = 30  # Vision detector flagged uncertainty in question boundaries
-                            manual_review = 1
-                        elif detection_result and detection_result.get("status"):
-                            conf = 95  # Vision detector cleanly verified question is absent across all pages
-                        else:
-                            conf = 20  # Detector failed to run or verify evidence: flag for review
-                            manual_review = 1
-                        fb = (ev.get("feedback") if ev and ev.get("feedback") else None) or "Question was not attempted or not found on the uploaded answer sheet."
-                        is_corr = int(ev.get("is_correct", 0)) if ev else 0
-                        is_val = 1
-                        detected_pages = (ev.get("detected_on_pages") if ev else []) or []
-                        manual_review = 1 if is_uncertain else 0
-                        student_snippet = (ev.get("student_answer_snippet") if ev else "") or ""
-
-                    meta_payload = json.dumps(
-                        {
-                            "detected_pages": detected_pages,
-                            "student_answer": format_math_for_display(student_snippet, is_math=is_math_exam),
-                        }
-                    )
-
-                    if existing_ans:
-                        existing_ans.marks_awarded = awarded
-                        existing_ans.ai_marks = awarded if is_val else None
-                        existing_ans.ai_confidence = conf
-                        existing_ans.feedback = fb
-                        existing_ans.is_validated = is_val
-                        existing_ans.is_correct = is_corr
-                        existing_ans.manual_review_required = manual_review
-                        existing_ans.is_ignored = is_ignored_flag
-                        existing_ans.written_answer = meta_payload
-                        if is_objective:
-                            existing_ans.selected_option_id = matched_opt_id
-                    else:
-                        ans = Answer(
-                            answer_id=str(uuid.uuid4()),
-                            attempt_id=str(attempt_id),
-                            schedule_id=attempt_schedule_id,
-                            user_id=user_id,
-                            question_id=qid_str,
-                            written_answer=meta_payload,
-                            marks_awarded=awarded,
-                            ai_marks=awarded if is_val else None,
-                            ai_confidence=conf,
-                            manual_review_required=manual_review,
-                            is_ignored=is_ignored_flag,
-                            feedback=fb,
-                            is_validated=is_val,
-                            is_correct=is_corr,
-                            selected_option_id=matched_opt_id if is_objective else None,
-                        )
-                        session.add(ans)
-
-                    if ev and not is_objective:
-                        for cat in ["missing", "incomplete", "incorrect"]:
-                            raw_cat_val = ev.get(cat)
-                            items = []
-                            default_lbl = "Correct" if cat == "incorrect" else ("Needed" if cat == "missing" else "Complete")
-                            if isinstance(raw_cat_val, str):
-                                if raw_cat_val.strip().lower() not in ("none", "null", "n/a", ""):
-                                    for pt in raw_cat_val.split("|"):
-                                        pt = pt.strip()
-                                        if not pt or pt.lower() in ("none", "null", "n/a"):
-                                            continue
-                                        parts = re.split(rf"\b{default_lbl}\s*:\s*", pt, flags=re.IGNORECASE)
-                                        left_side = parts[0].strip() if len(parts) > 0 else pt
-                                        stmt_text = parts[1].strip() if len(parts) > 1 else ""
-                                        if ":" in left_side:
-                                            sub = left_side.split(":", 1)
-                                            top_text, iss_text = sub[0].strip(), sub[1].strip()
-                                            top_text = top_text.strip("() \t\n\r")
-                                        else:
-                                            top_text, iss_text = "", left_side
-                                        items.append({
-                                            "topic": top_text,
-                                            "issue": iss_text,
-                                            "label": default_lbl,
-                                            "statement": stmt_text
-                                        })
-                            elif isinstance(raw_cat_val, dict):
-                                items = [raw_cat_val]
-                            elif isinstance(raw_cat_val, list):
-                                items = raw_cat_val
-
-                            for item in items:
-                                if not isinstance(item, dict):
-                                    continue
-                                top = str(item.get("topic") or "").strip().strip("() \t\n\r")
-                                iss = str(item.get("issue") or "").strip()
-                                lbl = str(item.get("label") or default_lbl).strip()
-                                stmt = str(item.get("statement") or "").strip()
-                                if not iss and not stmt and not top:
-                                    continue
-                                comment_text = f"({top}): {iss} {lbl}: {stmt}" if top and iss and stmt else (f"{top}: {iss}" if top and not stmt else (f"{iss} {lbl}: {stmt}" if stmt and iss else (iss or stmt or top)))
-                                comment_text = comment_text[:255]
-                                rc = ExamReviewComments(
-                                    comment_id=str(uuid.uuid4()),
-                                    attempt_id=str(attempt_id),
-                                    question_id=qid_str,
-                                    topic=top,
-                                    issue=iss,
-                                    label=lbl,
-                                    statement=stmt,
-                                    comment_text=comment_text,
-                                    category=cat,
-                                    reviewer_id=None,
-                                )
-                                session.add(rc)
-
-                    # Commit this individual question's answer and review comments
-                    session.commit()
+                if qid_str in stream_saved_qids:
+                    continue
+                ok, awarded, q_num, q_err = _persist_single_question(session, qid_str)
+                if ok:
                     completed_q_count += 1
                     if on_progress:
                         try:
@@ -6662,8 +6740,7 @@ def process_single_student_answer_sheet(
                             })
                         except Exception as cb_err:
                             print(f"[upload_answer_sheet] progress callback warning: {cb_err}")
-                except Exception as q_err:
-                    session.rollback()
+                else:
                     failed_q_count += 1
                     print(f"[upload_answer_sheet] Error saving Question {q_num} (qid: {qid_str}): {q_err}")
                     if on_progress:

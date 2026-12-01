@@ -338,8 +338,9 @@ class BulkEvaluationManager:
             if not st_record or st_record.get("cancelled"):
                 return
             st_record["status"] = "evaluating"
-            init_total_q = st_record.get("total_questions") or 0
-            init_phase = f"Evaluating {init_total_q} Questions (0/{init_total_q})" if init_total_q > 0 else "Detecting Questions..."
+            st_record["total_questions"] = 0
+            st_record["completed_questions"] = 0
+            init_phase = "Detecting Questions..."
             st_record["status_phase"] = init_phase
             for q in st_record.get("questions", []):
                 q["status"] = "Evaluating"
@@ -353,7 +354,7 @@ class BulkEvaluationManager:
             "roll_no": st_record.get("roll_no", ""),
             "status": "evaluating",
             "status_phase": init_phase,
-            "total_questions": init_total_q,
+            "total_questions": 0,
             "completed_questions": 0,
             "questions": st_record.get("questions", []),
             "message": f"Evaluating answer sheet for {student_name}..."
@@ -389,22 +390,15 @@ class BulkEvaluationManager:
                 total_q = int(payload.get("total") or 0)
                 q_num = payload.get("question_number")
                 q_label = f"Q{q_num}" if q_num is not None else "Question"
-                phase_msg = f"Evaluating {q_label} ({comp_q}/{total_q})" if total_q > 0 else f"Evaluated {q_label}"
+                phase_msg = f"Evaluating {q_label}..."
                 with self.lock:
                     j = self.jobs.get(job_id)
                     if j:
                         st = j["students"].get(user_id)
                         if st:
-                            if total_q > 0:
+                            if total_q > 0 and not st.get("total_questions"):
                                 st["total_questions"] = total_q
-                            st["completed_questions"] = comp_q
                             st["status_phase"] = phase_msg
-                            qid_target = str(payload.get("question_id") or "")
-                            qnum_target = str(q_num or "")
-                            for q in st.get("questions", []):
-                                if (qid_target and str(q.get("question_id")) == qid_target) or (qnum_target and str(q.get("number")) == qnum_target):
-                                    q["status"] = "Evaluated"
-                                    break
                             self._persist_job(job_id)
                 self._emit_event(job_id, "question_ai_evaluated", {
                     "job_id": job_id,
@@ -436,7 +430,7 @@ class BulkEvaluationManager:
                             if payload.get("status") == "Failed":
                                 st["status_phase"] = f"Error saving Q{payload.get('question_number')}"
                             else:
-                                st["status_phase"] = f"Saved Q{payload.get('question_number')} ({st['completed_questions']}/{st['total_questions']})"
+                                st["status_phase"] = f"Evaluated Q{payload.get('question_number')} ({st['completed_questions']}/{st['total_questions']})"
                             self._persist_job(job_id)
                 self._emit_event(job_id, "question_saved", {
                     "job_id": job_id,
@@ -445,6 +439,12 @@ class BulkEvaluationManager:
 
         # 2. Execute evaluation using core function with isolated DB session
         from others.exams import process_single_student_answer_sheet
+
+        def _is_cancelled():
+            with self.lock:
+                j = self.jobs.get(job_id)
+                s = (j or {}).get("students", {}).get(user_id)
+                return not j or bool(j.get("cancelled")) or not s or bool(s.get("cancelled"))
 
         try:
             res_data, status_code = process_single_student_answer_sheet(
@@ -455,7 +455,8 @@ class BulkEvaluationManager:
                 current_user=user_info,
                 on_progress=on_sheet_progress,
                 schedule_id=job.get("schedule_id") or job.get("exam_id"),
-                institute_id=job.get("institute_id")
+                institute_id=job.get("institute_id"),
+                cancel_check=_is_cancelled,
             )
 
             # Check if cancelled while LLM / processing was executing
@@ -492,15 +493,20 @@ class BulkEvaluationManager:
                 total_pages = data_payload.get("total_pages") or 1
                 display_status = data_payload.get("display_status") or "AI Evaluated"
 
+                is_all_done = False
                 with self.lock:
                     job = self.jobs.get(job_id)
+                    queues = list(self.listeners.get(job_id, []))
                     if job:
                         st_record = job["students"].get(user_id)
                         if st_record:
                             st_record["status"] = "completed"
+                            st_record["status_phase"] = "Completed"
                             st_record["display_status"] = display_status
                             st_record["marks"] = marks_str
                             st_record["total_pages"] = total_pages
+                            if st_record.get("total_questions"):
+                                st_record["completed_questions"] = st_record["total_questions"]
                             st_record["completed_at"] = datetime.utcnow().isoformat()
                         job["completed_students"] += 1
                         completed_cnt = job["completed_students"]
@@ -511,34 +517,48 @@ class BulkEvaluationManager:
                             job["status"] = "completed"
                         self._persist_job(job_id)
 
-                self._emit_event(job_id, "sheet_completed", {
-                    "job_id": job_id,
-                    "user_id": user_id,
-                    "student_name": student_name,
-                    "roll_no": st_record.get("roll_no", "") if st_record else "",
-                    "status": display_status,
-                    "status_phase": "Completed",
-                    "marks": marks_str,
-                    "total_pages": total_pages,
-                    "completed_questions": st_record.get("completed_questions", len(st_record.get("questions", []))) if st_record else 1,
-                    "total_questions": st_record.get("total_questions", len(st_record.get("questions", []))) if st_record else 1,
-                    "questions": st_record.get("questions", []) if st_record else [],
-                    "completed": completed_cnt,
-                    "failed": failed_cnt,
-                    "total": total_cnt,
-                    "percentage": round((completed_cnt / total_cnt) * 100) if total_cnt > 0 else 100,
-                    "message": f"Successfully evaluated {student_name} ({marks_str})"
-                })
+                        sheet_data = {
+                            "job_id": job_id,
+                            "user_id": user_id,
+                            "student_name": student_name,
+                            "roll_no": st_record.get("roll_no", "") if st_record else "",
+                            "status": display_status,
+                            "status_phase": "Completed",
+                            "marks": marks_str,
+                            "total_pages": total_pages,
+                            "completed_questions": st_record.get("completed_questions", len(st_record.get("questions", []))) if st_record else 1,
+                            "total_questions": st_record.get("total_questions", len(st_record.get("questions", []))) if st_record else 1,
+                            "questions": st_record.get("questions", []) if st_record else [],
+                            "completed": completed_cnt,
+                            "failed": failed_cnt,
+                            "total": total_cnt,
+                            "percentage": round((completed_cnt / total_cnt) * 100) if total_cnt > 0 else 100,
+                            "message": f"Successfully evaluated {student_name} ({marks_str})",
+                        }
+                        sheet_payload = f"event: sheet_completed\ndata: {json.dumps(sheet_data)}\n\n"
+                        for q in queues:
+                            try:
+                                q.put_nowait(sheet_payload)
+                            except Exception:
+                                pass
+
+                        if is_all_done:
+                            job_data = {
+                                "job_id": job_id,
+                                "status": "completed",
+                                "completed": completed_cnt,
+                                "failed": failed_cnt,
+                                "total": total_cnt,
+                                "message": f"Bulk evaluation complete: {completed_cnt} evaluated, {failed_cnt} failed.",
+                            }
+                            job_payload = f"event: job_completed\ndata: {json.dumps(job_data)}\n\n"
+                            for q in queues:
+                                try:
+                                    q.put_nowait(job_payload)
+                                except Exception:
+                                    pass
 
                 if is_all_done:
-                    self._emit_event(job_id, "job_completed", {
-                        "job_id": job_id,
-                        "status": "completed",
-                        "completed": completed_cnt,
-                        "failed": failed_cnt,
-                        "total": total_cnt,
-                        "message": f"Bulk evaluation complete: {completed_cnt} evaluated, {failed_cnt} failed."
-                    })
                     if failed_cnt == 0:
                         self._cleanup_gcs_staging_files(job)
 

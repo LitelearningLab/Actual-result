@@ -4217,6 +4217,10 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
               ? 'descriptive'
               : (hasObjectiveOptions ? 'objective' : (sec.question_type || 'descriptive'));
 
+            const rawMaxQ = Number(sec.max_questions_to_answer ?? sec.maxQuestionsToAnswer) || null;
+            const maxQuestionsToAnswer =
+              rawMaxQ && rawMaxQ > 0 && rawMaxQ < secQuestions.length ? rawMaxQ : null;
+
             return {
               name: sec.name || `Section ${String.fromCharCode(65 + idx)}`,
               sub_heading: sec.sub_heading || sec.instructions || 'Answer all questions.',
@@ -4224,6 +4228,7 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
               question_type: resolvedSecType,
               order_number: idx + 1,
               targetCount: sec.targetCount || secQuestions.length || null,
+              maxQuestionsToAnswer,
               marksPerQ: sec.marksPerQ || null,
               questions: secQuestions
             };

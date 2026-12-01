@@ -93,6 +93,7 @@ class openai_client:
         test_type=None,
         stream: bool = False,
         on_text_chunk=None,
+        cancel_check=None,
     ):
         if not self.api_key:
             return _ErrorResponse(
@@ -173,6 +174,9 @@ class openai_client:
                         response = _ErrorResponse(stream_resp.status_code, err_msg)
                     else:
                         for raw_line in stream_resp.iter_lines():
+                            if cancel_check and cancel_check():
+                                stream_resp.close()
+                                return _ErrorResponse(499, "Evaluation cancelled by user.")
                             if not raw_line:
                                 continue
                             line = raw_line.strip()
@@ -1200,6 +1204,7 @@ def vision_evaluate_answersheet(
     schedule_id=None,
     test_type="paper",
     on_question_evaluated=None,
+    cancel_check=None,
 ):
     """
     Evaluates student handwritten answer sheet page images directly using OpenAI Vision API.
@@ -1490,6 +1495,7 @@ OUTPUT JSON STRUCTURE:
             test_type=test_type or "paper",
             stream=bool(extractor),
             on_text_chunk=extractor.feed if extractor else None,
+            cancel_check=cancel_check,
         )
 
         if not response or getattr(response, "status_code", None) != 200:
