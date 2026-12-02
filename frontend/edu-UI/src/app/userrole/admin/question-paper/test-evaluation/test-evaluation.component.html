@@ -776,90 +776,6 @@
             </div>
           </div>
 
-          <!-- Live Background Evaluation Progress Card (Stage 3 SSE Streaming) -->
-          <div class="live-eval-progress-banner"
-            *ngIf="isBulkEvaluating || bulkProgress.total > 0">
-            <div class="progress-banner-top">
-              <div class="banner-title-group">
-                <mat-icon class="banner-spin-icon" *ngIf="isBulkEvaluating">sync</mat-icon>
-                <mat-icon *ngIf="!isBulkEvaluating && bulkProgress.percentage >= 100" style="color: #16a34a;">check_circle</mat-icon>
-                <mat-icon *ngIf="!isBulkEvaluating && bulkProgress.percentage < 100" style="color: #d97706;">pause_circle_outline</mat-icon>
-                <div class="banner-text">
-                  <span class="banner-title">{{ isBulkEvaluating ? 'Evaluating Papers...' : (bulkProgress.percentage >= 100 ? 'Evaluation Completed' : 'Evaluation Paused') }}</span>
-                  <span class="banner-subtitle">{{ bulkProgress.message || 'Processing answer sheets in the
-                    background...' }}</span>
-                </div>
-              </div>
-              <div style="display: flex; align-items: center; gap: 8px;">
-                <div class="banner-percentage-pill">
-                  {{ bulkProgress.percentage }}%
-                </div>
-                <button type="button" *ngIf="!isBulkEvaluating && bulkProgress.percentage >= 100"
-                  (click)="bulkProgress.total = 0"
-                  matTooltip="Dismiss"
-                  style="border: none; background: transparent; cursor: pointer; color: #64748b; display: flex; align-items: center; padding: 2px;">
-                  <mat-icon style="font-size: 18px; width: 18px; height: 18px;">close</mat-icon>
-                </button>
-              </div>
-            </div>
-            <div class="progress-track-line">
-              <div class="progress-fill-line" [style.width.%]="bulkProgress.percentage"></div>
-            </div>
-            <div class="progress-banner-bottom">
-              <div class="progress-count-group">
-                <span class="progress-count-info">
-                  <strong>{{ bulkProgress.completed }}</strong> of <strong>{{ bulkProgress.total }}</strong> sheets completed
-                </span>
-                <button type="button" class="btn-toggle-live-details" (click)="toggleLiveDetails()"
-                  [matTooltip]="isBulkDetailsExpanded ? 'Collapse student evaluation details' : 'View student-wise evaluation details'">
-                  <span>{{ isBulkDetailsExpanded ? 'Hide Details' : 'View Student Details' }}</span>
-                  <mat-icon class="toggle-icon">{{ isBulkDetailsExpanded ? 'expand_less' : 'expand_more' }}</mat-icon>
-                </button>
-              </div>
-              <span class="progress-error-info" *ngIf="bulkProgress.failed > 0">
-                {{ bulkProgress.failed }} failed (retryable)
-              </span>
-              <button type="button" class="btn-resume-eval-banner" *ngIf="!isBulkEvaluating && activeBulkJobId && (bulkProgress.total > 0 && bulkProgress.percentage < 100)" (click)="resumePausedEvaluationJob()">
-                <mat-icon class="resume-icon">play_arrow</mat-icon>
-                <span>Resume Pending Evaluations</span>
-              </button>
-            </div>
-
-            <!-- Nested Student-Wise Progress List (Inside Existing Container) -->
-            <div class="live-students-container" *ngIf="isBulkDetailsExpanded && studentLiveList.length > 0">
-              <div class="live-student-card" *ngFor="let st of studentLiveList">
-                <div class="live-student-header">
-                  <div class="st-info-left">
-                    <div class="st-name-wrap">
-                      <span class="st-name">{{ st.studentName }}</span>
-                      <span class="st-roll" *ngIf="st.rollNo">({{ st.rollNo }})</span>
-                    </div>
-                  </div>
-                  <div class="st-info-right">
-                    <span class="st-phase-badge" [ngClass]="{
-                      'phase-evaluating': st.status === 'Evaluating',
-                      'phase-completed': st.status === 'Completed',
-                      'phase-waiting': st.status === 'Waiting',
-                      'phase-failed': st.status === 'Failed'
-                    }">
-                      <mat-icon class="mini-spin-icon" *ngIf="st.status === 'Evaluating'">sync</mat-icon>
-                      <mat-icon class="check-icon" *ngIf="st.status === 'Completed'">check</mat-icon>
-                      <span>{{ st.statusPhase }}</span>
-                    </span>
-                    <span class="st-progress-count" *ngIf="st.status === 'Completed' && st.totalQuestions > 0">{{ st.completedQuestions }} / {{ st.totalQuestions }} Qs</span>
-                  </div>
-                </div>
-
-                <!-- Mini Student Progress Bar -->
-                <div class="st-mini-track">
-                  <div class="st-mini-fill" [style.width.%]="st.progressPercent"
-                    [ngClass]="st.status === 'Completed' ? 'fill-completed' : (st.status === 'Failed' ? 'fill-failed' : 'fill-evaluating')">
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
         </div>
       </ng-container>
 
@@ -962,6 +878,89 @@
             <mat-icon>refresh</mat-icon>
             <span>Refresh</span>
           </button>
+        </div>
+      </div>
+
+      <!-- Live Background Evaluation Progress Card (Single & Bulk SSE Streaming) -->
+      <div class="live-eval-progress-banner"
+        *ngIf="isAnyEvaluationRunning || bulkProgress.total > 0">
+        <div class="progress-banner-top">
+          <div class="banner-title-group">
+            <mat-icon class="banner-spin-icon" *ngIf="isAnyEvaluationRunning">sync</mat-icon>
+            <mat-icon *ngIf="!isAnyEvaluationRunning && bulkProgress.percentage >= 100" style="color: #16a34a;">check_circle</mat-icon>
+            <mat-icon *ngIf="!isAnyEvaluationRunning && bulkProgress.percentage < 100" style="color: #d97706;">pause_circle_outline</mat-icon>
+            <div class="banner-text">
+              <span class="banner-title">{{ isAnyEvaluationRunning ? 'Evaluating Papers...' : (bulkProgress.percentage >= 100 ? 'Evaluation Completed' : 'Evaluation Paused') }}</span>
+              <span class="banner-subtitle">{{ bulkProgress.message || 'Processing answer sheets in the background...' }}</span>
+            </div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <div class="banner-percentage-pill">
+              {{ bulkProgress.percentage }}%
+            </div>
+            <button type="button" *ngIf="!isAnyEvaluationRunning && bulkProgress.percentage >= 100"
+              (click)="bulkProgress.total = 0"
+              matTooltip="Dismiss"
+              style="border: none; background: transparent; cursor: pointer; color: #64748b; display: flex; align-items: center; padding: 2px;">
+              <mat-icon style="font-size: 18px; width: 18px; height: 18px;">close</mat-icon>
+            </button>
+          </div>
+        </div>
+        <div class="progress-track-line">
+          <div class="progress-fill-line" [style.width.%]="bulkProgress.percentage"></div>
+        </div>
+        <div class="progress-banner-bottom">
+          <div class="progress-count-group">
+            <span class="progress-count-info">
+              <strong>{{ bulkProgress.completed }}</strong> of <strong>{{ bulkProgress.total }}</strong> sheets completed
+            </span>
+            <button type="button" class="btn-toggle-live-details" (click)="toggleLiveDetails()"
+              [matTooltip]="isBulkDetailsExpanded ? 'Collapse student evaluation details' : 'View student-wise evaluation details'">
+              <span>{{ isBulkDetailsExpanded ? 'Hide Details' : 'View Student Details' }}</span>
+              <mat-icon class="toggle-icon">{{ isBulkDetailsExpanded ? 'expand_less' : 'expand_more' }}</mat-icon>
+            </button>
+          </div>
+          <span class="progress-error-info" *ngIf="bulkProgress.failed > 0">
+            {{ bulkProgress.failed }} failed (retryable)
+          </span>
+          <button type="button" class="btn-resume-eval-banner" *ngIf="!isAnyEvaluationRunning && activeBulkJobId && (bulkProgress.total > 0 && bulkProgress.percentage < 100)" (click)="resumePausedEvaluationJob()">
+            <mat-icon class="resume-icon">play_arrow</mat-icon>
+            <span>Resume Pending Evaluations</span>
+          </button>
+        </div>
+
+        <!-- Nested Student-Wise Progress List -->
+        <div class="live-students-container" *ngIf="isBulkDetailsExpanded && studentLiveList.length > 0">
+          <div class="live-student-card" *ngFor="let st of studentLiveList">
+            <div class="live-student-header">
+              <div class="st-info-left">
+                <div class="st-name-wrap">
+                  <span class="st-name">{{ st.studentName }}</span>
+                  <span class="st-roll" *ngIf="st.rollNo">({{ st.rollNo }})</span>
+                </div>
+              </div>
+              <div class="st-info-right">
+                <span class="st-phase-badge" [ngClass]="{
+                  'phase-evaluating': st.status === 'Evaluating',
+                  'phase-completed': st.status === 'Completed',
+                  'phase-waiting': st.status === 'Waiting',
+                  'phase-failed': st.status === 'Failed'
+                }">
+                  <mat-icon class="mini-spin-icon" *ngIf="st.status === 'Evaluating'">sync</mat-icon>
+                  <mat-icon class="check-icon" *ngIf="st.status === 'Completed'">check</mat-icon>
+                  <span>{{ st.statusPhase }}</span>
+                </span>
+                <span class="st-progress-count" *ngIf="st.status === 'Completed' && st.totalQuestions > 0">{{ st.completedQuestions }} / {{ st.totalQuestions }} Qs</span>
+              </div>
+            </div>
+
+            <!-- Mini Student Progress Bar -->
+            <div class="st-mini-track">
+              <div class="st-mini-fill" [style.width.%]="st.progressPercent"
+                [ngClass]="st.status === 'Completed' ? 'fill-completed' : (st.status === 'Failed' ? 'fill-failed' : 'fill-evaluating')">
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1102,9 +1101,10 @@
                   </button>
 
                   <button type="button" *ngIf="!s.isRemoving && s.status === 'Evaluating...'" class="btn-stop-eval"
+                    [disabled]="s.isStopping"
                     (click)="stopStudentEvaluation(s, $event)" matTooltip="Stop evaluation">
-                    <mat-icon class="btn-stop-icon">stop</mat-icon>
-                    <span>Stop</span>
+                    <mat-icon class="btn-stop-icon" [class.mini-spin-icon]="s.isStopping">{{ s.isStopping ? 'sync' : 'stop' }}</mat-icon>
+                    <span>{{ s.isStopping ? 'Stopping...' : 'Stop' }}</span>
                   </button>
 
                   <button type="button" *ngIf="!s.isRemoving && s.status !== 'Evaluating...'"
@@ -1136,15 +1136,16 @@
               <mat-icon class="resume-icon">play_arrow</mat-icon>
               <span>Resume Evaluation</span>
             </button>
-            <button type="button" class="btn-evaluate-matched" *ngIf="!isBulkEvaluating" [disabled]="isUploading"
+            <button type="button" class="btn-evaluate-matched" *ngIf="!shouldShowStopAllButton" [disabled]="isUploading"
               (click)="evaluateAllMatchedBulk()">
               <mat-icon class="sparkle-icon">auto_awesome</mat-icon>
               <span>Evaluate Matched Sheets</span>
             </button>
-            <button type="button" class="btn-stop-all-eval" *ngIf="isBulkEvaluating" (click)="stopAllEvaluation()"
+            <button type="button" class="btn-stop-all-eval" *ngIf="shouldShowStopAllButton"
+              [disabled]="isStoppingAllBulk || (isBulkEvaluating && !activeBulkJobId)" (click)="stopAllEvaluation()"
               matTooltip="Stop all ongoing evaluations">
-              <mat-icon class="stop-icon">stop</mat-icon>
-              <span>Stop Evaluation</span>
+              <mat-icon class="stop-icon" [class.mini-spin-icon]="isStoppingAllBulk">{{ isStoppingAllBulk ? 'sync' : 'stop' }}</mat-icon>
+              <span>{{ isStoppingAllBulk ? 'Stopping...' : 'Stop Evaluation' }}</span>
             </button>
           </div>
         </div>
