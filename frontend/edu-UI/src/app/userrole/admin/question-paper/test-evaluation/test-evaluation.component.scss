@@ -1295,9 +1295,11 @@ $shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06
               border-radius: 1.25rem;
               font-size: 0.8125rem;
               font-weight: 700;
+              white-space: nowrap;
 
               .status-dot {
                 font-size: 0.5rem;
+                flex-shrink: 0;
               }
 
               &.pill-completed {
@@ -1363,6 +1365,39 @@ $shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06
           }
 
           &.col-marks {
+            text-align: center;
+
+            .eval-row-progress-wrap {
+              display: inline-flex;
+              flex-direction: column;
+              align-items: center;
+              gap: 5px;
+              min-width: 145px;
+              max-width: 180px;
+              margin: 0 auto;
+            }
+
+            .eval-row-progress-track {
+              width: 100%;
+              height: 5px;
+              background: #e2e8f0;
+              border-radius: 999px;
+              overflow: hidden;
+
+              .eval-row-progress-fill {
+                height: 100%;
+                background: linear-gradient(90deg, #38bdf8 0%, #0284c7 100%);
+                border-radius: 999px;
+                transition: width 0.35s ease;
+
+                &.is-indeterminate {
+                  background: linear-gradient(90deg, #bae6fd 0%, #0284c7 50%, #bae6fd 100%);
+                  background-size: 200% 100%;
+                  animation: eval-shimmer-pan 1.6s infinite linear;
+                }
+              }
+            }
+
             .eval-table-anim-container {
               display: inline-flex;
               align-items: center;
@@ -1413,6 +1448,43 @@ $shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06
               margin-left: 6px;
               padding: 2px 6px;
               font-size: 10px;
+              font-weight: 700;
+              border-radius: 4px;
+              letter-spacing: 0.03em;
+
+              &.badge-pass {
+                background: #ecfdf5;
+                color: #059669;
+                border: 1px solid #a7f3d0;
+              }
+
+              &.badge-fail {
+                background: #fef2f2;
+                color: #dc2626;
+                border: 1px solid #fecaca;
+              }
+            }
+          }
+
+          &.col-percentage,
+          &.col-result {
+            text-align: center;
+            white-space: nowrap;
+
+            .marks-bold {
+              font-weight: 700;
+              color: #0f172a;
+            }
+
+            .marks-muted {
+              color: #94a3b8;
+              font-style: italic;
+            }
+
+            .mini-result-badge {
+              display: inline-block;
+              padding: 2px 8px;
+              font-size: 11px;
               font-weight: 700;
               border-radius: 4px;
               letter-spacing: 0.03em;

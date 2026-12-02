@@ -466,6 +466,46 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     st.isExpanded = !st.isExpanded;
   }
 
+  formatMarksDisplay(marks: string | undefined | null): string {
+    if (!marks || marks === 'Not marked') return '-';
+    return String(marks).replace(/\s*\/\s*/g, '/');
+  }
+
+  getStudentPercentage(s: StudentEvaluation): string {
+    if (
+      !s ||
+      s.isRemoving ||
+      s.isEvaluating ||
+      s.isQueued ||
+      s.status === 'Evaluating...' ||
+      s.status === 'Not Evaluated' ||
+      s.status === 'Failed' ||
+      !s.marks ||
+      s.marks === 'Not marked'
+    ) {
+      return '-';
+    }
+    const parts = String(s.marks).split('/');
+    const obtained = parseFloat(parts[0]);
+    const total =
+      parts.length > 1
+        ? parseFloat(parts[1])
+        : parseFloat(String(this.testDetails?.totalMarks || '').replace(/[^\d.]/g, '')) || 0;
+    if (!isNaN(obtained) && !isNaN(total) && total > 0) {
+      const pct = Math.round((obtained / total) * 1000) / 10;
+      return `${pct}%`;
+    }
+    return '-';
+  }
+
+  getRowEvalProgressPercent(s: StudentEvaluation): number {
+    if (!s || !s.isEvaluating || !s.totalQuestions || s.totalQuestions <= 0) {
+      return 0;
+    }
+    const raw = ((s.completedQuestions || 0) / s.totalQuestions) * 100;
+    return Math.min(99, Math.round(raw * 100) / 100);
+  }
+
   private bulkEvalEventSource?: EventSource;
   private singleEvalEventSource?: EventSource;
 
@@ -521,7 +561,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         next: (res) => {
           if (res && res.status && res.data) {
             const d = res.data;
-            if (d.status === 'completed' || d.status === 'cancelled') {
+            if (d.status !== 'in_progress') {
               sessionStorage.removeItem('activeBulkJobId');
               this.activeBulkJobId = null;
               return;
@@ -1744,49 +1784,52 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       next: (res) => {
         if (res?.status && res.data?.job_id) {
           const d = res.data;
-          this.activeBulkJobId = d.job_id;
-          sessionStorage.setItem('activeBulkJobId', d.job_id);
-          this.bulkProgress = {
-            total: d.total || 0,
-            completed: d.completed || 0,
-            failed: d.failed || 0,
-            percentage: d.percentage || 0,
-            message: d.status === 'paused_insufficient_credits'
-              ? 'Evaluation paused: Insufficient AI credits. Recharge credits to resume.'
-              : (d.status === 'interrupted' ? 'Evaluation interrupted. Click Resume to continue.' : 'Evaluating answer sheets...')
-          };
-          if (Array.isArray(d.students)) {
-            this.studentLiveList = d.students.map((stData: any) => {
-              const totalQ = stData.total_questions || (stData.questions ? stData.questions.length : 1);
-              const compQ = stData.completed_questions || (stData.status === 'completed' ? totalQ : 0);
-              return {
-                userId: String(stData.user_id),
-                studentName: stData.student_name || 'Student',
-                rollNo: stData.roll_no || '',
-                status: stData.status === 'completed' ? 'Completed' : (stData.status === 'evaluating' ? 'Evaluating' : (stData.status === 'failed' ? 'Failed' : 'Waiting')),
-                statusPhase: stData.status_phase || 'Paused – Awaiting AI credits',
-                totalQuestions: totalQ,
-                completedQuestions: compQ,
-                failedQuestions: stData.failed_questions || 0,
-                progressPercent: totalQ > 0 ? Math.round((compQ / totalQ) * 100) : 0,
-                isExpanded: false,
-                questions: Array.isArray(stData.questions) ? stData.questions.map((q: any) => ({
-                  questionId: q.question_id ? String(q.question_id) : undefined,
-                  number: q.number,
-                  status: q.status || 'Waiting',
-                  marks: q.marks
-                })) : []
-              };
-            });
-          }
-          if (d.status === 'in_progress') {
+          if (d.status !== 'in_progress') {
+            if (sessionStorage.getItem('activeBulkJobId') === d.job_id) {
+              sessionStorage.removeItem('activeBulkJobId');
+            }
+            if (this.activeBulkJobId === d.job_id) {
+              this.activeBulkJobId = null;
+            }
+          } else {
+            this.activeBulkJobId = d.job_id;
+            sessionStorage.setItem('activeBulkJobId', d.job_id);
+            this.bulkProgress = {
+              total: d.total || 0,
+              completed: d.completed || 0,
+              failed: d.failed || 0,
+              percentage: d.percentage || 0,
+              message: 'Evaluating answer sheets...'
+            };
+            if (Array.isArray(d.students)) {
+              this.studentLiveList = d.students.map((stData: any) => {
+                const totalQ = stData.total_questions || (stData.questions ? stData.questions.length : 1);
+                const compQ = stData.completed_questions || (stData.status === 'completed' ? totalQ : 0);
+                return {
+                  userId: String(stData.user_id),
+                  studentName: stData.student_name || 'Student',
+                  rollNo: stData.roll_no || '',
+                  status: stData.status === 'completed' ? 'Completed' : (stData.status === 'evaluating' ? 'Evaluating' : (stData.status === 'failed' ? 'Failed' : 'Waiting')),
+                  statusPhase: stData.status_phase || 'Evaluating...',
+                  totalQuestions: totalQ,
+                  completedQuestions: compQ,
+                  failedQuestions: stData.failed_questions || 0,
+                  progressPercent: totalQ > 0 ? Math.round((compQ / totalQ) * 100) : 0,
+                  isExpanded: false,
+                  questions: Array.isArray(stData.questions) ? stData.questions.map((q: any) => ({
+                    questionId: q.question_id ? String(q.question_id) : undefined,
+                    number: q.number,
+                    status: q.status || 'Waiting',
+                    marks: q.marks
+                  })) : []
+                };
+              });
+            }
             this.isBulkEvaluating = true;
             this.startEvaluationEventStream(d.job_id);
-          } else {
-            this.isBulkEvaluating = false;
+            this.cdr.detectChanges();
+            return;
           }
-          this.cdr.detectChanges();
-          return;
         }
 
         if (this.bulkFiles && this.bulkFiles.length > 0) return;
@@ -2101,8 +2144,21 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     if (isEvaluated || student.status === 'Failed') {
       return false;
     }
+    if (this.isSplittingPdf || this.isScanningBulkFiles) {
+      return true;
+    }
     const hasPages = !!student.pagesInfo && student.pagesInfo !== '0 of 0 pages';
     return !(student.isUploaded || student.rawFile || student.splitSegment || hasPages);
+  }
+
+  getBulkFileRollNo(f: BulkFileItem): string {
+    if (!f) return '';
+    if (f.segmentData?.roll_no) return String(f.segmentData.roll_no);
+    if (f.selectedUserId) {
+      const match = this.students.find((s) => String(s.user_id) === String(f.selectedUserId));
+      if (match?.rollNo) return String(match.rollNo);
+    }
+    return '';
   }
 
   openStudentEvaluation(student: StudentEvaluation): void {
@@ -2250,7 +2306,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     student.actionText = 'Evaluating...';
     student.actionClass = 'btn-evaluating-pulse';
     student.completedQuestions = 0;
-    student.totalQuestions = defaultTotalQ;
+    student.totalQuestions = undefined;
 
     // Show progress bar WITHOUT setting isBulkEvaluating = true (keeps other students' file chips visible)
     if (this.bulkProgress.percentage >= 100 || this.bulkProgress.total === 0) {
@@ -4935,7 +4991,14 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         if (res && res.status && res.job_id) {
           this.activeBulkJobId = res.job_id;
           sessionStorage.setItem('activeBulkJobId', res.job_id);
-          this.splitBatchData = null;
+          if (this.splitBatchData?.segments) {
+            this.splitBatchData.segments = this.splitBatchData.segments.filter(
+              (seg) => !seg.user_id || !queuedSet.has(String(seg.user_id))
+            );
+            if (this.splitBatchData.segments.length === 0) {
+              this.splitBatchData = null;
+            }
+          }
           this.startEvaluationEventStream(res.job_id);
           notify(`Enqueued ${res.total} students for evaluation. Streaming live results...`, 'success');
         } else {
@@ -4961,6 +5024,10 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   }
 
   evaluateAllMatchedBulk(): void {
+    if (this.isSplittingPdf || this.isScanningBulkFiles) {
+      notify('Please wait until answer sheet scanning finishes.', 'info');
+      return;
+    }
     // Ensure all matched bulkFiles have their rawFile and matching properties synced to this.students
     for (const bf of this.bulkFiles) {
       if (bf.isMatched && bf.file) {
@@ -5296,7 +5363,10 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
                 student.isEvaluating = true;
                 student.isQueued = false;
                 student.completedQuestions = stData.completed_questions || 0;
-                student.totalQuestions = stData.total_questions || (stData.questions ? stData.questions.length : undefined);
+                student.totalQuestions =
+                  stData.total_questions && Number(stData.total_questions) > 0
+                    ? Number(stData.total_questions)
+                    : undefined;
                 student.actionText = 'Evaluating...';
                 student.actionClass = 'btn-evaluating-pulse';
               } else if (stData.status === 'queued') {
@@ -5345,7 +5415,10 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           student.isQueued = false;
           student.failureReason = undefined;
           student.completedQuestions = data.completed_questions || 0;
-          student.totalQuestions = data.total_questions || (data.questions ? data.questions.length : undefined);
+          student.totalQuestions =
+            data.total_questions && Number(data.total_questions) > 0
+              ? Number(data.total_questions)
+              : undefined;
           student.actionText = 'Evaluating...';
           student.actionClass = 'btn-evaluating-pulse';
         }
@@ -5678,19 +5751,29 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           this.bulkEvalEventSource = undefined;
         }
 
-        // 1. Clear top uploaded bulk tray so it disappears after evaluation
-        this.bulkFiles = [];
-        this.splitBatchData = null;
+        const completedUids = new Set(
+          this.studentLiveList
+            .filter((st) => st.status === 'Completed')
+            .map((st) => String(st.userId))
+        );
 
-        // 2. Clear attached file chips and segments from all student rows
+        // 1. Remove only completed students' items from bulkFiles
+        this.bulkFiles = this.bulkFiles.filter((bf) => {
+          const bfUid = bf.selectedUserId ? String(bf.selectedUserId) : '';
+          const segUid = bf.segmentData?.user_id ? String(bf.segmentData.user_id) : '';
+          return !(bfUid && completedUids.has(bfUid)) && !(segUid && completedUids.has(segUid));
+        });
+        if (this.bulkFiles.length === 0) {
+          this.splitBatchData = null;
+        }
+
+        // 2. Clear attached file chips and segments only for evaluated rows
         this.students.forEach((s) => {
           s.isEvaluating = false;
           s.isQueued = false;
-          s.matchedFile = undefined;
-          s.rawFile = undefined;
-          s.splitSegment = undefined;
-          if (s.status === 'Evaluating...' && !this.stoppedStudentIds.has(String(s.user_id))) {
-            const liveMatch = this.studentLiveList.find((st) => String(st.userId) === String(s.user_id));
+          const uid = s.user_id ? String(s.user_id) : '';
+          if (s.status === 'Evaluating...' && !this.stoppedStudentIds.has(uid)) {
+            const liveMatch = this.studentLiveList.find((st) => String(st.userId) === uid);
             if (liveMatch?.status === 'Failed') {
               s.status = 'Failed';
               s.actionText = 'Retry';
@@ -5700,6 +5783,11 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
               s.actionText = 'Review';
               s.actionClass = 'btn-solid-blue';
             }
+          }
+          if (this.isStudentAlreadyEvaluated(s) || (uid && completedUids.has(uid))) {
+            s.matchedFile = undefined;
+            s.rawFile = undefined;
+            s.splitSegment = undefined;
           }
         });
         this.recalculateKpiTotals();
