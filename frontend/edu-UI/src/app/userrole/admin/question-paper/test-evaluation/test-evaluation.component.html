@@ -827,7 +827,7 @@
           <div class="kpi-card kpi-manual-review">
             <div class="kpi-content">
               <div class="kpi-val font-styled">{{ testDetails.manualReview }}</div>
-              <div class="kpi-lbl">Manual Reviewed</div>
+              <div class="kpi-lbl">Manually Reviewed</div>
             </div>
           </div>
 
@@ -853,7 +853,7 @@
             title="AI Evaluated: {{ testDetails.aiEvaluated }}"></div>
           <div class="progress-seg seg-manual-review"
             [style.width.%]="(testDetails.manualReview / testDetails.totalStudents) * 100"
-            title="Manual Reviewed: {{ testDetails.manualReview }}"></div>
+            title="Manually Reviewed: {{ testDetails.manualReview }}"></div>
           <div class="progress-seg seg-need-check"
             [style.width.%]="(testDetails.needToCheck / testDetails.totalStudents) * 100"
             title="Need to Check: {{ testDetails.needToCheck }}"></div>
@@ -873,7 +873,7 @@
         <div class="toolbar-right-actions">
           <div class="select-wrapper status-select">
             <select [(ngModel)]="selectedStatus" (change)="filterStudents()">
-              <option *ngFor="let st of statusList" [value]="st">{{ st }}</option>
+              <option *ngFor="let st of statusList" [value]="st">{{ st === 'Manual Reviewed' ? 'Manually Reviewed' : st }}</option>
             </select>
             <mat-icon class="dropdown-icon">expand_more</mat-icon>
           </div>
@@ -957,7 +957,7 @@
                 }" [matTooltip]="s.status === 'Failed' && !s.isRemoving ? getFailureTooltip(s) : ''"
                    matTooltipPosition="above">
                     <mat-icon class="mini-spin-icon" *ngIf="s.status === 'Evaluating...' || s.isEvaluating || s.isQueued || s.isRemoving">sync</mat-icon>
-                    <span class="status-dot" *ngIf="s.status !== 'Evaluating...' && !s.isEvaluating && !s.isQueued && !s.isRemoving">●</span> {{ s.isRemoving ? 'Removing...' : (s.isQueued ? 'Queued...' : (s.status === 'Evaluating...' || s.isEvaluating ? 'Evaluating...' : (s.status === 'evaluated' || s.status === 'Completed' ? 'AI Evaluated' : s.status))) }}
+                    <span class="status-dot" *ngIf="s.status !== 'Evaluating...' && !s.isEvaluating && !s.isQueued && !s.isRemoving">●</span> {{ s.isRemoving ? 'Removing...' : (s.isQueued ? 'Queued...' : (s.status === 'Evaluating...' || s.isEvaluating ? 'Evaluating...' : (s.status === 'evaluated' || s.status === 'Completed' ? 'AI Evaluated' : (s.status === 'Manual Reviewed' ? 'Manually Reviewed' : s.status)))) }}
                   </span>
                 </td>
 
@@ -1198,8 +1198,9 @@
                 'pill-not-evaluated': (evaluationDetails?.summary?.status || evaluatingStudent?.status) === 'Not Evaluated'
               }">
               <span class="status-dot">●</span> {{ (evaluationDetails?.summary?.status === 'Completed' ||
-              evaluationDetails?.summary?.status === 'evaluated') ? 'AI Evaluated' : (evaluationDetails?.summary?.status
-              || evaluatingStudent?.status || 'Not Evaluated') }}
+              evaluationDetails?.summary?.status === 'evaluated') ? 'AI Evaluated' : ((evaluationDetails?.summary?.status
+              || evaluatingStudent?.status) === 'Manual Reviewed' ? 'Manually Reviewed' : (evaluationDetails?.summary?.status
+              || evaluatingStudent?.status || 'Not Evaluated')) }}
             </span>
           </div>
         </div>
