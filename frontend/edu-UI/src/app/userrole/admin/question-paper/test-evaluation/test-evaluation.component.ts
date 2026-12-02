@@ -455,6 +455,30 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     percentage: 0,
     message: ''
   };
+  batchProgressSummary: {
+    processed: number;
+    total: number;
+    failed: number;
+    status: 'idle' | 'processing' | 'completed' | 'stopped';
+  } = {
+    processed: 0,
+    total: 0,
+    failed: 0,
+    status: 'idle'
+  };
+
+  private syncBatchProgressFromBulk(statusOverride?: 'processing' | 'completed' | 'stopped'): void {
+    const completed = Number(this.bulkProgress.completed || 0);
+    const failed = Number(this.bulkProgress.failed || 0);
+    const total = Number(this.bulkProgress.total || 0);
+    const processed = total > 0 ? Math.min(completed + failed, total) : completed + failed;
+    this.batchProgressSummary = {
+      processed,
+      total,
+      failed,
+      status: statusOverride || (total > 0 ? 'processing' : 'idle')
+    };
+  }
   isBulkDetailsExpanded: boolean = false;
   studentLiveList: StudentLiveProgress[] = [];
 
@@ -599,6 +623,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
               this.bulkProgress.message = 'Evaluation paused: Insufficient AI credits. Recharge credits to resume.';
             } else if (d.status === 'in_progress') {
               this.isBulkEvaluating = true;
+              this.syncBatchProgressFromBulk('processing');
               this.startEvaluationEventStream(savedJobId);
             }
             this.cdr.detectChanges();
@@ -1568,6 +1593,9 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   }
 
   onTestChange(examId: string): void {
+    if (String(examId || '') !== String(this.selectedExamId || '')) {
+      this.batchProgressSummary = { processed: 0, total: 0, failed: 0, status: 'idle' };
+    }
     this.hasStartedEvaluation = false;
     this.selectedExamId = examId;
     if (!examId) {
@@ -1826,6 +1854,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
               });
             }
             this.isBulkEvaluating = true;
+            this.syncBatchProgressFromBulk('processing');
             this.startEvaluationEventStream(d.job_id);
             this.cdr.detectChanges();
             return;
@@ -4956,6 +4985,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       percentage: 0,
       message: 'Processing multi-student answer sheets in background...'
     };
+    this.syncBatchProgressFromBulk('processing');
 
     // Update status in students list
     const queuedSet = new Set(segmentsToQueue.map((s) => String(s.user_id)));
@@ -5198,6 +5228,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       percentage: 0,
       message: 'Processing answer sheets in the background...'
     };
+    this.syncBatchProgressFromBulk('processing');
 
     const queuedSet = new Set(uploads.map((s) => String(s.user_id)));
     for (const s of this.students) {
@@ -5672,6 +5703,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         this.bulkProgress.failed = data.failed || 0;
         this.bulkProgress.percentage = data.percentage;
         this.bulkProgress.message = data.message;
+        this.syncBatchProgressFromBulk('processing');
         this.recalculateKpiTotals();
         this.filterStudents();
         this.cdr.detectChanges();
@@ -5706,6 +5738,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         this.bulkProgress.failed = data.failed || 1;
         this.bulkProgress.percentage = data.percentage;
         this.bulkProgress.message = data.message;
+        this.syncBatchProgressFromBulk('processing');
         notify(data.message || 'A sheet evaluation encountered an error.', 'error');
         this.cdr.detectChanges();
       } catch (err) {
@@ -5731,6 +5764,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         this.bulkProgress.failed = failedCnt;
         this.bulkProgress.percentage = 100;
         this.bulkProgress.message = data.message || 'All evaluations complete.';
+        this.syncBatchProgressFromBulk('completed');
         this.studentLiveList.forEach((st) => {
           if (this.stoppedStudentIds.has(String(st.userId))) return;
           if (st.status === 'Evaluating' || (failedCnt === 0 && st.status === 'Waiting')) {
@@ -5992,6 +6026,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
 
         const stillEvaluating = this.students.some((s) => s.status === 'Evaluating...' || s.isEvaluating || s.isQueued);
         if (!stillEvaluating || this.bulkProgress.total === 0) {
+          this.syncBatchProgressFromBulk('stopped');
           this.isBulkEvaluating = false;
           this.isUploading = false;
           this.bulkProgress.total = 0;
@@ -6098,6 +6133,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           return;
         }
 
+        this.syncBatchProgressFromBulk('stopped');
         this.isBulkEvaluating = false;
         this.isUploading = false;
         this.bulkProgress.total = 0;

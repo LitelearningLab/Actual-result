@@ -1072,7 +1072,24 @@
 
         <!-- Table Bottom Action Footer Bar (Visible on Bulk Tab) -->
         <div class="bulk-table-footer-bar" *ngIf="uploadTab === 'bulk'">
-          <span class="files-uploaded-count">{{ bulkFiles.length }} file(s) uploaded &bull; {{ students.length }} student(s) enrolled</span>
+          <div class="bulk-footer-left-meta">
+            <span class="files-uploaded-count">{{ bulkFiles.length }} file(s) uploaded &bull; {{ students.length }} student(s) enrolled</span>
+            <span class="batch-progress-summary-pill" *ngIf="batchProgressSummary.total > 0" [ngClass]="{
+              'is-processing': batchProgressSummary.status === 'processing',
+              'is-completed': batchProgressSummary.status === 'completed',
+              'is-stopped': batchProgressSummary.status === 'stopped'
+            }">
+              <ng-container *ngIf="batchProgressSummary.status === 'processing'">
+                Processing: <strong>{{ batchProgressSummary.processed }} / {{ batchProgressSummary.total }}</strong> students
+              </ng-container>
+              <ng-container *ngIf="batchProgressSummary.status === 'completed'">
+                Completed: <strong>{{ batchProgressSummary.processed }} / {{ batchProgressSummary.total }}</strong> students<ng-container *ngIf="batchProgressSummary.failed > 0"> ({{ batchProgressSummary.failed }} failed)</ng-container>
+              </ng-container>
+              <ng-container *ngIf="batchProgressSummary.status === 'stopped'">
+                Stopped: <strong>{{ batchProgressSummary.processed }} / {{ batchProgressSummary.total }}</strong> students
+              </ng-container>
+            </span>
+          </div>
           <div class="bulk-footer-actions-group">
             <button type="button" class="btn-resume-eval-footer" *ngIf="!isBulkEvaluating && activeBulkJobId && (bulkProgress.total > 0 && bulkProgress.percentage < 100)"
               (click)="resumePausedEvaluationJob()" matTooltip="Resume pending evaluations for remaining students">
