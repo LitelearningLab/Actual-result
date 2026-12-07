@@ -3056,6 +3056,104 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     );
   }
 
+  getAttentionDetails(q: any): {
+    title: string;
+    reason: string;
+    checkText: string;
+    isReviewed: boolean;
+  } | null {
+    if (!this.isQuestionNeedsAttention(q)) return null;
+
+    const isReviewed = Boolean(
+      (q.marks_history && q.marks_history.length > 0) ||
+      q.edit_reason ||
+      (q.manual_marks != null && q.manual_marks !== q.ai_marks)
+    );
+
+    const feedback = String(q.feedback || '').trim();
+    const pages = Array.isArray(q.detected_on_page) && q.detected_on_page.length > 0
+      ? `on Page ${q.detected_on_page.join(', ')}`
+      : 'in the answer sheet';
+    const isLowConfidence =
+      q.ai_confidence != null && q.ai_confidence <= this.aiConfidenceThreshold;
+
+    // 1. Unconfirmed strike-out or scribbled correction
+    if (
+      (q.manual_review_required || isLowConfidence) &&
+      /strike|struck|cross(ed)?\s*out|scribbl/i.test(feedback)
+    ) {
+      return {
+        title: 'Unconfirmed strike-out or correction',
+        reason: feedback,
+        checkText: `Inspect ${pages} in the Answer Sheet viewer to confirm which response is the student's intended final answer before finalizing marks.`,
+        isReviewed,
+      };
+    }
+
+    // 2. MCQ / Objective ambiguity or letter-vs-text contradiction
+    if (this.isObjective(q) && q.manual_review_required) {
+      return {
+        title: /contradiction|mismatch/i.test(feedback)
+          ? 'Option letter and written text conflict'
+          : 'Unclear or ambiguous MCQ selection',
+        reason:
+          feedback ||
+          'The AI detected an ambiguous or conflicting option selection on the answer sheet.',
+        checkText: `Verify the student's marked option and written text ${pages} against the answer key and update marks if needed.`,
+        isReviewed,
+      };
+    }
+
+    // 3. Descriptive / general manual review required (off-topic, unclear, illegible)
+    if (q.manual_review_required) {
+      const isOffTopic = /unrelated|does not match|not match|off-topic/i.test(feedback);
+      return {
+        title: isOffTopic
+          ? 'Answer does not match the question'
+          : 'Unclear or ambiguous final answer',
+        reason:
+          feedback ||
+          'The AI could not reliably verify the student’s final answer from the uploaded sheet.',
+        checkText: `Verify the original answer sheet ${pages} and confirm that the correct answer has been identified before finalizing the evaluation.`,
+        isReviewed,
+      };
+    }
+
+    // 4. Low AI confidence (at or below configured threshold)
+    if (isLowConfidence) {
+      return {
+        title: `Low AI confidence (${q.ai_confidence}%)`,
+        reason: feedback
+          ? `${feedback} (AI confidence ${q.ai_confidence}% is at or below the ${this.aiConfidenceThreshold}% review threshold.)`
+          : `AI confidence (${q.ai_confidence}%) is at or below the ${this.aiConfidenceThreshold}% review threshold.`,
+        checkText: `Read the student's handwritten response ${pages} and verify that the extracted answer and awarded marks are accurate.`,
+        isReviewed,
+      };
+    }
+
+    // 5. Descriptive rubric review points (missing / incomplete / incorrect)
+    const activeComments = (q.review_comments || []).filter((c: any) => !c.is_deleted);
+    if (activeComments.length > 0) {
+      const missingCount = activeComments.filter((c: any) => c.category === 'missing').length;
+      const incompleteCount = activeComments.filter((c: any) => c.category === 'incomplete').length;
+      const incorrectCount = activeComments.filter((c: any) => c.category === 'incorrect').length;
+
+      const parts: string[] = [];
+      if (missingCount > 0) parts.push(`${missingCount} missing`);
+      if (incompleteCount > 0) parts.push(`${incompleteCount} incomplete`);
+      if (incorrectCount > 0) parts.push(`${incorrectCount} incorrect`);
+
+      return {
+        title: 'Rubric points flagged for review',
+        reason: `AI identified ${parts.join(', ')} rubric point${activeComments.length === 1 ? '' : 's'} in this response.`,
+        checkText: `Compare the flagged points below against the student's answer ${pages} and adjust marks if any deduction needs correction.`,
+        isReviewed,
+      };
+    }
+
+    return null;
+  }
+
   get evaluationQuestions(): any[] {
     const questions: any[] = this.evaluationDetails?.questions || [];
     if (this.isStudentNotEvaluated) {

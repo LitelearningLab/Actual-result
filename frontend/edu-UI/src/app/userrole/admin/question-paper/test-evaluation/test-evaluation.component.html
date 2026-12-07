@@ -1604,6 +1604,34 @@
                 </button>
               </div>
 
+              <!-- Contextual Attention Explanation (Descriptive & MCQ) -->
+              <div class="attention-reason-card" *ngIf="getAttentionDetails(q) as attn"
+                [class.is-reviewed]="attn.isReviewed">
+                <div class="attention-header">
+                  <div class="attention-title-wrap">
+                    <mat-icon class="attention-hdr-icon">{{ attn.isReviewed ? 'verified' : 'warning_amber' }}</mat-icon>
+                    <span class="attention-title">WHY DOES THIS QUESTION NEED ATTENTION?</span>
+                  </div>
+                  <span class="attention-status-pill" [class.reviewed]="attn.isReviewed">
+                    {{ attn.isReviewed ? 'Reviewed' : 'Review required' }}
+                  </span>
+                </div>
+                <div class="attention-subtitle">
+                  {{ attn.isReviewed
+                    ? 'A teacher review has been recorded for this flagged question.'
+                    : 'The AI identified an issue that requires teacher verification.' }}
+                </div>
+                <div class="attention-inner-box">
+                  <div class="attention-issue-row">
+                    <mat-icon class="attention-issue-icon">error_outline</mat-icon>
+                    <span class="attention-issue-title">{{ attn.title }}</span>
+                  </div>
+                  <div class="attention-issue-desc">{{ attn.reason }}</div>
+                  <div class="attention-check-label">What should you check?</div>
+                  <div class="attention-check-desc">{{ attn.checkText }}</div>
+                </div>
+              </div>
+
               <!-- Descriptive Section: Student Answer, Model Answer & Feedback -->
               <div class="q-descriptive" *ngIf="isDescriptive(q)">
                 <!-- Student Answer Box (Shows what AI / teacher detected on answer sheet) -->

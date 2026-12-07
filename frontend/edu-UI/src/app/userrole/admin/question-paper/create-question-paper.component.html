@@ -148,10 +148,11 @@
                         </div>
                         <div class="field-group">
                             <label class="field-label">{{ terminology.teamLabel || terminology.teamPlural }} <span class="req">*</span></label>
-                            <mat-select class="qp-select" [(ngModel)]="selectedTeam" [disabled]="readOnly"
+                            <mat-select class="qp-select" [(ngModel)]="selectedTeams" multiple [disabled]="readOnly"
                                 panelClass="qp-select-dropdown-panel" disableOptionCentering
-                                (selectionChange)="onTeamChange($event.value); markDirty()"
+                                (selectionChange)="toggleSelectAllTeams($event); markDirty()"
                                 [placeholder]="terminology.selectTeamPlaceholder">
+                                <mat-option *ngIf="filteredTeams.length > 0" value="ALL">Select All</mat-option>
                                 <mat-option *ngFor="let t of filteredTeams" [value]="t.id">{{t.name}}</mat-option>
                             </mat-select>
                         </div>
