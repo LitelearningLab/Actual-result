@@ -153,6 +153,13 @@ export interface BulkFileItem {
   splitBatchId?: string;
 }
 
+export interface QuestionAttentionReason {
+  key: string;
+  title: string;
+  whyFlagged: string;
+  teacherAction: string;
+}
+
 @Component({
   selector: 'app-test-evaluation',
   standalone: true,
@@ -419,6 +426,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   private dragStartY = 0;
   evaluationCategoryFilter: 'all' | 'needs_attention' | 'reviewed' = 'all';
   aiConfidenceThreshold = 70;
+  private attentionReasonsCache = new WeakMap<object, { cacheKey: string; reasons: QuestionAttentionReason[] }>();
 
   private authSubscription?: Subscription;
 
@@ -3054,6 +3062,104 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       (q.ai_confidence != null && q.ai_confidence <= this.aiConfidenceThreshold) ||
       (q.review_comments && q.review_comments.length > 0)
     );
+  }
+
+  getQuestionAttentionReasons(q: any): QuestionAttentionReason[] {
+    if (!q || typeof q !== 'object' || !this.isQuestionNeedsAttention(q)) {
+      return [];
+    }
+
+    const activeComments = (q.review_comments || []).filter((c: any) => c && !c.is_deleted);
+    const cacheKey = `${Boolean(q.manual_review_required)}|${q.ai_confidence ?? ''}|${this.aiConfidenceThreshold}|${activeComments.length}|${q.feedback || ''}`;
+    const cached = this.attentionReasonsCache.get(q);
+    if (cached && cached.cacheKey === cacheKey) {
+      return cached.reasons;
+    }
+
+    const reasons: QuestionAttentionReason[] = [];
+    const objective = this.isObjective(q);
+
+    // 1. Low AI confidence (strictly at or below configured threshold; never flag high confidence)
+    if (q.ai_confidence != null) {
+      const conf = Number(q.ai_confidence);
+      if (!Number.isNaN(conf) && conf <= this.aiConfidenceThreshold) {
+        reasons.push({
+          key: 'low_confidence',
+          title: `Low AI Confidence (${conf}%)`,
+          whyFlagged:
+            conf === 0
+              ? 'AI confidence is 0%, indicating the system could not reliably read or evaluate this response.'
+              : `AI confidence (${conf}%) is at or below the configured review threshold (${this.aiConfidenceThreshold}%).`,
+          teacherAction: objective
+            ? 'Check the marked option or written choice on the answer sheet and confirm the awarded marks.'
+            : 'Compare the transcribed student answer and awarded marks against the scanned answer sheet.'
+        });
+      }
+    }
+
+    // 2. Manual review explicitly flagged (do not independently trigger on continuation pages or clean strike-outs)
+    if (q.manual_review_required) {
+      const feedbackLower = String(q.feedback || '').toLowerCase();
+      const hasAmbiguityCue = /\b(unclear|ambiguous|illegible|handwriting|overwrit|cross(?:ed)?\s*out|strike[\s-]*out|multiple\s*(?:options|answers))\b/i.test(
+        feedbackLower
+      );
+      reasons.push({
+        key: 'manual_review',
+        title: hasAmbiguityCue ? 'Ambiguous or Unclear Answer' : 'Manual Review Flagged',
+        whyFlagged: hasAmbiguityCue
+          ? 'The evaluation flagged potential ambiguity or readability uncertainty in the student’s written response.'
+          : 'This question was flagged as requiring teacher verification before finalizing the evaluation.',
+        teacherAction: objective
+          ? 'Inspect the scanned answer sheet to confirm the student’s intended option and verify the marks.'
+          : 'Inspect the scanned answer sheet to confirm the student’s intended final answer and verify the awarded marks.'
+      });
+    }
+
+    // 3. Active rubric / review comments (missing, incorrect, incomplete)
+    if (activeComments.length > 0) {
+      const counts = { missing: 0, incorrect: 0, incomplete: 0 };
+      const topics: string[] = [];
+      for (const rc of activeComments) {
+        const cat = String(rc.category || 'missing').toLowerCase();
+        if (cat === 'incorrect') counts.incorrect++;
+        else if (cat === 'incomplete') counts.incomplete++;
+        else counts.missing++;
+
+        const topic = String(rc.topic || '').trim();
+        if (topic && !topics.includes(topic) && topics.length < 3) {
+          topics.push(topic);
+        }
+      }
+
+      const parts: string[] = [];
+      if (counts.missing > 0) parts.push(`${counts.missing} missing point${counts.missing > 1 ? 's' : ''}`);
+      if (counts.incorrect > 0) parts.push(`${counts.incorrect} incorrect point${counts.incorrect > 1 ? 's' : ''}`);
+      if (counts.incomplete > 0) parts.push(`${counts.incomplete} incomplete point${counts.incomplete > 1 ? 's' : ''}`);
+
+      const topicsSuffix = topics.length > 0 ? ` (${topics.join(', ')})` : '';
+      reasons.push({
+        key: 'review_comments',
+        title: `Answer Gaps Detected (${activeComments.length})`,
+        whyFlagged: `AI identified ${parts.join(', ')}${topicsSuffix} when comparing the answer against the rubric.`,
+        teacherAction: 'Verify the flagged points below against the student’s answer sheet and model answer to confirm any deductions.'
+      });
+    }
+
+    this.attentionReasonsCache.set(q, { cacheKey, reasons });
+    return reasons;
+  }
+
+  isQuestionTeacherReviewed(q: any): boolean {
+    if (!q) return false;
+    return Boolean(
+      (q.marks_history && q.marks_history.length > 0) ||
+        q.edit_reason ||
+        (q.manual_marks != null && q.manual_marks !== q.ai_marks)
+    );
+  }
+
+  trackByAttentionReason(_index: number, item: QuestionAttentionReason): string {
+    return item.key;
   }
 
   get evaluationQuestions(): any[] {
