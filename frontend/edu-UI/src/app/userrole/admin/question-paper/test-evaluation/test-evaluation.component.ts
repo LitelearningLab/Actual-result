@@ -469,15 +469,32 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   };
 
   private syncBatchProgressFromBulk(statusOverride?: 'processing' | 'completed' | 'stopped'): void {
-    const totalEnrolled = this.students.length > 0 ? this.students.length : Number(this.bulkProgress.total || 0);
+    const bulkTotal = Number(this.bulkProgress.total || 0);
+    const liveTotal = this.studentLiveList.length;
+    const matchedOrEvaluatedTotal = this.students.filter(
+      (s) =>
+        this.isStudentAlreadyEvaluated(s) ||
+        s.isEvaluating ||
+        s.isQueued ||
+        s.isMatched ||
+        !!s.matchedFile ||
+        !!s.rawFile ||
+        !!s.splitSegment
+    ).length;
+    const total = bulkTotal > 0 ? bulkTotal : (liveTotal > 0 ? liveTotal : matchedOrEvaluatedTotal);
+
+    const bulkCompleted = Number(this.bulkProgress.completed || 0);
+    const liveCompleted = this.studentLiveList.filter((st) => st.status === 'Completed').length;
     const evaluatedCount = this.students.filter((s) => this.isStudentAlreadyEvaluated(s)).length;
+    const rawProcessed = bulkTotal > 0 ? Math.max(bulkCompleted, liveCompleted) : evaluatedCount;
     const failed = Number(this.bulkProgress.failed || 0);
-    const processed = totalEnrolled > 0 ? Math.min(evaluatedCount, totalEnrolled) : evaluatedCount;
+    const processed = total > 0 ? Math.min(rawProcessed, total) : rawProcessed;
+
     this.batchProgressSummary = {
       processed,
-      total: totalEnrolled,
+      total,
       failed,
-      status: statusOverride || (totalEnrolled > 0 ? 'processing' : 'idle')
+      status: statusOverride || (total > 0 ? 'processing' : 'idle')
     };
   }
 
@@ -1753,6 +1770,8 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         matchedFile: matchedFile,
         matchedBy: matchedBy,
         isMatched: isMatched,
+        splitSegment: (!isDbEvaluated && status === 'Not Evaluated') ? matchedBulk?.segmentData : undefined,
+        splitBatchId: (!isDbEvaluated && status === 'Not Evaluated') ? matchedBulk?.splitBatchId : undefined,
         isEvaluating: isEvaluatingOnLoad && !isQueuedOnLoad,
         isQueued: isQueuedOnLoad,
         failureReason: status === 'Failed'
@@ -1910,11 +1929,16 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
                   splitBatchId: batch.batch_id
                 };
                 if (foundStudent) {
+                  seg.is_matched = true;
+                  seg.user_id = String(foundStudent.user_id);
+                  seg.student_name = foundStudent.name;
+                  seg.roll_no = foundStudent.rollNo || '';
                   foundStudent.matchedFile = segmentLabel;
                   foundStudent.matchedBy = bulkItem.matchedBy;
                   foundStudent.isMatched = true;
                   foundStudent.pagesInfo = bulkItem.pagesInfo;
                   foundStudent.splitSegment = seg;
+                  foundStudent.splitBatchId = batch.batch_id;
                 }
                 this.bulkFiles.push(bulkItem);
               });
@@ -3060,10 +3084,9 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
 
   isQuestionNeedsAttention(q: any): boolean {
     if (!q || this.isStudentNotEvaluated) return false;
-    return (
+    return Boolean(
       q.manual_review_required ||
-      (q.ai_confidence != null && q.ai_confidence <= this.aiConfidenceThreshold) ||
-      (q.review_comments && q.review_comments.length > 0)
+      (q.ai_confidence != null && q.ai_confidence > 0 && q.ai_confidence <= this.aiConfidenceThreshold)
     );
   }
 
@@ -3086,7 +3109,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       ? `on Page ${q.detected_on_page.join(', ')}`
       : 'in the answer sheet';
     const isLowConfidence =
-      q.ai_confidence != null && q.ai_confidence <= this.aiConfidenceThreshold;
+      q.ai_confidence != null && q.ai_confidence > 0 && q.ai_confidence <= this.aiConfidenceThreshold;
 
     // 1. Unconfirmed strike-out or scribbled correction
     if (
@@ -3101,7 +3124,24 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       };
     }
 
-    // 2. MCQ / Objective ambiguity or letter-vs-text contradiction
+    // 2. Non-consecutive answer continuation across pages (new evaluations only)
+    if (
+      q.manual_review_required &&
+      q.page_continuation_mismatch &&
+      !(this.isObjective(q) && /contradiction|mismatch/i.test(feedback))
+    ) {
+      const pageList = Array.isArray(q.detected_on_page) && q.detected_on_page.length > 0
+        ? q.detected_on_page.join(', ')
+        : 'non-consecutive pages';
+      return {
+        title: 'Answer continuation page mismatch',
+        reason: `The student's answer was detected across non-consecutive pages (Page ${pageList}) instead of continuing sequentially.`,
+        checkText: `Inspect ${pages} in the Answer Sheet viewer to verify that all parts of the student's answer belong to this question and adjust marks if needed.`,
+        isReviewed,
+      };
+    }
+
+    // 3. MCQ / Objective ambiguity or letter-vs-text contradiction
     if (this.isObjective(q) && q.manual_review_required) {
       return {
         title: /contradiction|mismatch/i.test(feedback)
@@ -3115,22 +3155,22 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       };
     }
 
-    // 3. Descriptive / general manual review required (off-topic, unclear, illegible)
+    // 4. Descriptive / general manual review required (off-topic, unclear, illegible handwriting)
     if (q.manual_review_required) {
       const isOffTopic = /unrelated|does not match|not match|off-topic/i.test(feedback);
       return {
         title: isOffTopic
           ? 'Answer does not match the question'
-          : 'Unclear or ambiguous final answer',
+          : 'Unclear or unreadable handwritten answer',
         reason:
           feedback ||
-          'The AI could not reliably verify the student’s final answer from the uploaded sheet.',
+          'The AI could not reliably read or verify the student’s handwritten answer from the uploaded sheet.',
         checkText: `Verify the original answer sheet ${pages} and confirm that the correct answer has been identified before finalizing the evaluation.`,
         isReviewed,
       };
     }
 
-    // 4. Low AI confidence (at or below configured threshold)
+    // 5. Low AI confidence (at or below configured threshold)
     if (isLowConfidence) {
       return {
         title: `Low AI confidence (${q.ai_confidence}%)`,
@@ -3138,26 +3178,6 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           ? `${feedback} (AI confidence ${q.ai_confidence}% is at or below the ${this.aiConfidenceThreshold}% review threshold.)`
           : `AI confidence (${q.ai_confidence}%) is at or below the ${this.aiConfidenceThreshold}% review threshold.`,
         checkText: `Read the student's handwritten response ${pages} and verify that the extracted answer and awarded marks are accurate.`,
-        isReviewed,
-      };
-    }
-
-    // 5. Descriptive rubric review points (missing / incomplete / incorrect)
-    const activeComments = (q.review_comments || []).filter((c: any) => !c.is_deleted);
-    if (activeComments.length > 0) {
-      const missingCount = activeComments.filter((c: any) => c.category === 'missing').length;
-      const incompleteCount = activeComments.filter((c: any) => c.category === 'incomplete').length;
-      const incorrectCount = activeComments.filter((c: any) => c.category === 'incorrect').length;
-
-      const parts: string[] = [];
-      if (missingCount > 0) parts.push(`${missingCount} missing`);
-      if (incompleteCount > 0) parts.push(`${incompleteCount} incomplete`);
-      if (incorrectCount > 0) parts.push(`${incorrectCount} incorrect`);
-
-      return {
-        title: 'Rubric points flagged for review',
-        reason: `AI identified ${parts.join(', ')} rubric point${activeComments.length === 1 ? '' : 's'} in this response.`,
-        checkText: `Compare the flagged points below against the student's answer ${pages} and adjust marks if any deduction needs correction.`,
         isReviewed,
       };
     }
@@ -5169,17 +5189,23 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     }
     // Ensure all matched bulkFiles have their rawFile and matching properties synced to this.students
     for (const bf of this.bulkFiles) {
-      if (bf.isMatched && bf.file) {
+      if (bf.isMatched && (bf.file || bf.segmentData)) {
         const targetStudent = this.students.find(
           (s) => this.doesBulkItemMatchStudent(bf, s.user_id, s.name)
         );
         if (targetStudent && !this.isStudentAlreadyEvaluated(targetStudent)) {
-          targetStudent.rawFile = bf.file;
+          if (bf.file) {
+            targetStudent.rawFile = bf.file;
+          }
           targetStudent.matchedFile = bf.fileName;
           targetStudent.matchedBy = bf.matchedBy;
           targetStudent.isMatched = true;
           targetStudent.pagesInfo = bf.pagesInfo;
           if (bf.segmentData) {
+            bf.segmentData.user_id = String(targetStudent.user_id);
+            bf.segmentData.student_name = targetStudent.name;
+            bf.segmentData.roll_no = targetStudent.rollNo || '';
+            bf.segmentData.is_matched = true;
             targetStudent.splitSegment = bf.segmentData;
           }
           if (bf.splitBatchId) {
@@ -5207,37 +5233,59 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       this.closeAnswerSheetPreview();
     }
 
-    // 1. Check for split segments from multi-student PDF
-    if (!this.splitBatchData && this.bulkFiles.some((b) => b.segmentData && b.splitBatchId)) {
-      const firstWithBatch = this.bulkFiles.find((b) => b.segmentData && b.splitBatchId);
-      if (firstWithBatch && firstWithBatch.splitBatchId) {
-        const segs = this.bulkFiles.map((b) => b.segmentData).filter((s): s is MultiStudentSplitSegment => !!s);
-        this.splitBatchData = {
-          batch_id: firstWithBatch.splitBatchId,
-          total_pages: segs.reduce((acc, s) => acc + (s.total_pages || 1), 0),
-          segments: segs,
-          total_students: segs.length,
-          identified_count: segs.filter((s) => s.is_matched).length,
-          unmatched_count: segs.filter((s) => !s.is_matched).length
-        };
+    // 1. Collect pending (not yet evaluated) split segments from matched students and bulkFiles
+    const pendingSplitSegments: MultiStudentSplitSegment[] = [];
+    const seenSplitUids = new Set<string>();
+    let resolvedSplitBatchId: string | undefined = this.splitBatchData?.batch_id;
+
+    for (const s of this.students) {
+      if (!this.isStudentAlreadyEvaluated(s) && s.splitSegment && s.user_id && (s.matchedFile || s.isMatched)) {
+        const uid = String(s.user_id);
+        s.splitSegment.user_id = uid;
+        s.splitSegment.student_name = s.name;
+        s.splitSegment.roll_no = s.rollNo || '';
+        s.splitSegment.is_matched = true;
+        if (!resolvedSplitBatchId && s.splitBatchId) {
+          resolvedSplitBatchId = s.splitBatchId;
+        }
+        if (!seenSplitUids.has(uid)) {
+          seenSplitUids.add(uid);
+          pendingSplitSegments.push(s.splitSegment);
+        }
       }
     }
 
-    const splitStudents = this.students.filter(
-      (s) => !this.isStudentAlreadyEvaluated(s) && s.splitSegment && s.user_id && (s.matchedFile || s.isMatched)
-    );
-    if (this.splitBatchData && (splitStudents.length > 0 || this.bulkFiles.some((b) => b.isMatched && b.segmentData))) {
-      this.splitBatchData.segments.forEach((seg) => {
-        const assignedStudent = this.students.find(
-          (s) => s.splitSegment === seg || (s.splitSegment && s.splitSegment.segment_index === seg.segment_index)
-        );
-        if (assignedStudent && assignedStudent.user_id) {
-          seg.user_id = String(assignedStudent.user_id);
-          seg.student_name = assignedStudent.name;
-          seg.roll_no = assignedStudent.rollNo || '';
-          seg.is_matched = true;
-        }
-      });
+    for (const bf of this.bulkFiles) {
+      if (!bf.isMatched || !bf.segmentData) continue;
+      const targetStudent = this.students.find(
+        (s) => this.doesBulkItemMatchStudent(bf, s.user_id, s.name)
+      );
+      if (!targetStudent || this.isStudentAlreadyEvaluated(targetStudent) || !targetStudent.user_id) {
+        continue;
+      }
+      const uid = String(targetStudent.user_id);
+      if (!resolvedSplitBatchId && bf.splitBatchId) {
+        resolvedSplitBatchId = bf.splitBatchId;
+      }
+      if (!seenSplitUids.has(uid)) {
+        bf.segmentData.user_id = uid;
+        bf.segmentData.student_name = targetStudent.name;
+        bf.segmentData.roll_no = targetStudent.rollNo || '';
+        bf.segmentData.is_matched = true;
+        seenSplitUids.add(uid);
+        pendingSplitSegments.push(bf.segmentData);
+      }
+    }
+
+    if (pendingSplitSegments.length > 0 && resolvedSplitBatchId) {
+      this.splitBatchData = {
+        batch_id: resolvedSplitBatchId,
+        total_pages: pendingSplitSegments.reduce((acc, seg) => acc + (seg.total_pages || 1), 0),
+        segments: pendingSplitSegments,
+        total_students: pendingSplitSegments.length,
+        identified_count: pendingSplitSegments.length,
+        unmatched_count: 0
+      };
       this.confirmSplitAndEvaluate();
       return;
     }
@@ -6271,7 +6319,26 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           this.splitPollInterval = null;
         }
 
+        const evaluatedUids = new Set(
+          this.students
+            .filter((s) => this.isStudentAlreadyEvaluated(s) && s.user_id)
+            .map((s) => String(s.user_id))
+        );
+        if (evaluatedUids.size > 0) {
+          this.bulkFiles = this.bulkFiles.filter((bf) => {
+            const bfUid = bf.selectedUserId ? String(bf.selectedUserId) : '';
+            const segUid = bf.segmentData?.user_id ? String(bf.segmentData.user_id) : '';
+            return !(bfUid && evaluatedUids.has(bfUid)) && !(segUid && evaluatedUids.has(segUid));
+          });
+        }
+
         for (const s of this.students) {
+          if (this.isStudentAlreadyEvaluated(s)) {
+            s.matchedFile = undefined;
+            s.rawFile = undefined;
+            s.splitSegment = undefined;
+            continue;
+          }
           if (s.status === 'Evaluating...' || s.isEvaluating || s.isQueued || s.actionText === 'Evaluating...' || s.actionText === 'Queued...') {
             if (s.user_id) {
               this.stoppedStudentIds.add(String(s.user_id));
@@ -6290,6 +6357,12 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
                 s.matchedFile = matchedBulk.fileName;
                 s.matchedBy = matchedBulk.matchedBy;
                 s.isMatched = true;
+                if (matchedBulk.segmentData) {
+                  s.splitSegment = matchedBulk.segmentData;
+                }
+                if (matchedBulk.splitBatchId) {
+                  s.splitBatchId = matchedBulk.splitBatchId;
+                }
               }
             }
           }

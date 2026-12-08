@@ -1337,6 +1337,12 @@ EVALUATION RULES:
    - "detected_on_pages": Include ONLY the page number(s) where the student's actual answer for this question is written on the primary page. Ignore question numbers peeking from an adjacent/facing notebook page in a two-page spread, and return [] if unattempted.
    - "feedback": 1-2 concise student-friendly sentences explaining what was correct and why the score was awarded.
    - "ai_confidence": Integer between 0 and 100 representing how clearly the student's answer was identified and how reliably it could be evaluated against the rubric. Rate lower if handwriting is illegible, words are crossed out, or the answer is fragmented.
+   - "manual_review_required": Set to 1 ONLY when:
+     * handwriting or the student's answer is illegible, unreadable, or truly ambiguous, OR
+     * there is an unconfirmed strike-out or scribbled correction, OR
+     * an MCQ has an option-letter vs. written-text conflict/ambiguity, OR
+     * the student's written answer is completely unrelated / off-topic to the asked question.
+     Otherwise set "manual_review_required": 0 (do NOT set it to 1 merely because rubric points are missing, incomplete, or incorrect on a readable, on-topic or cleanly unattempted answer).
    - Unattempted Questions: If a question is absent from the sheet, visually verify its absence across all pages; set suggested_marks=0.0, is_correct=0, detected_on_pages=[], missing=[{"topic": "Unattempted", "issue": "Entire question unattempted", "label": "Needed", "statement": "Student did not attempt this question"}], incomplete=[], incorrect=[], feedback="Question was not attempted or not found on the uploaded answer sheet.", ai_confidence between 85-100 for clean unattempted empty space, or 40-70 if ambiguous handwriting/scribbles exist.
 
 ALWAYS respond ONLY with a single valid JSON object (no markdown code blocks, no extra text).
@@ -1355,7 +1361,7 @@ OUTPUT JSON STRUCTURE:
       "is_correct": <1 if full marks awarded, 0 otherwise>,
       "ai_confidence": <integer between 0 and 100>,
       "selected_option_letter": "<a|b|c|d or null if unattempted/unclear>",
-      "manual_review_required": <1 if handwriting or answer is ambiguous/illegible, otherwise 0>,
+      "manual_review_required": <1 if handwriting/answer is illegible/ambiguous, has unconfirmed strike-out, MCQ option/text conflict, or is off-topic/unrelated to the question; otherwise 0>,
       "missing": [
         {
           "topic": "<Specific Topic/Concept>",

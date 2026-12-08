@@ -118,6 +118,33 @@ def _norm_math(s):
     return s
 
 
+def _merge_detected_pages(*page_lists):
+    """Merge and sort unique positive integer page numbers from one or more page lists."""
+    merged = set()
+    for plist in page_lists:
+        if not plist or not isinstance(plist, (list, tuple)):
+            continue
+        for p in plist:
+            try:
+                p_int = int(p)
+                if p_int > 0:
+                    merged.add(p_int)
+            except (ValueError, TypeError):
+                continue
+    return sorted(merged)
+
+
+def _detect_page_continuation_mismatch(detected_pages):
+    """Return (has_mismatch, sorted_pages) when an answer spans non-consecutive pages (e.g., [1, 4])."""
+    sorted_pages = _merge_detected_pages(detected_pages)
+    if len(sorted_pages) < 2:
+        return False, sorted_pages
+    for idx in range(len(sorted_pages) - 1):
+        if (sorted_pages[idx + 1] - sorted_pages[idx]) > 1:
+            return True, sorted_pages
+    return False, sorted_pages
+
+
 def _strip_equation_prefix(s):
     s = re.sub(r'^[a-z]\([a-z]\)=', '', s)
     s = re.sub(r'^[a-z]=', '', s)
@@ -5089,6 +5116,7 @@ def get_student_evaluation_details(request, current_user=None):
             # Extract real detected pages from ans.written_answer metadata
             detected_pages = []
             student_written_text = ""
+            page_continuation_mismatch = False
             if ans and ans.written_answer:
                 try:
                     if (
@@ -5098,6 +5126,9 @@ def get_student_evaluation_details(request, current_user=None):
                         meta = json.loads(ans.written_answer)
                         detected_pages = meta.get("detected_pages", [])
                         student_written_text = meta.get("student_answer", "")
+                        page_continuation_mismatch = bool(
+                            meta.get("page_continuation_mismatch", False)
+                        )
                     else:
                         student_written_text = ans.written_answer
                 except Exception:
@@ -5157,6 +5188,7 @@ def get_student_evaluation_details(request, current_user=None):
                     "manual_marks": manual_marks,
                     "manual_review_required": manual_review_required,
                     "detected_on_page": detected_pages,
+                    "page_continuation_mismatch": page_continuation_mismatch,
                     "review_comments": review_comments,
                     "updated_by": current_updater_name,
                     "updated_date": current_updated_date,
@@ -6232,11 +6264,10 @@ def process_single_student_answer_sheet(
                             student_snippet = ""
                         elif is_objective:
                             student_snippet = ev.get("student_answer_snippet", "").strip() if ev else ""
-                            detected_pages = (
-                                detected_pages_by_qid.get(qid_str)
-                                or pages_by_qnum.get(q_num_local)
-                                or (ev.get("detected_on_pages") if ev else [])
-                                or []
+                            detected_pages = _merge_detected_pages(
+                                detected_pages_by_qid.get(qid_str),
+                                pages_by_qnum.get(q_num_local),
+                                (ev.get("detected_on_pages") if ev else []),
                             )
                             conf = int(ev.get("ai_confidence", 0)) if (ev and ev.get("ai_confidence") is not None) else 0
 
@@ -6244,7 +6275,7 @@ def process_single_student_answer_sheet(
                                 awarded = min(max(0.0, float(ev.get("suggested_marks", 0.0) or 0.0)), q_marks)
                                 is_corr = int(ev.get("is_correct", 0))
                                 fb = ev.get("feedback", "")
-                                manual_review = 1 if (is_uncertain or int(ev.get("manual_review_required", 0)) == 1) else 0
+                                manual_review = 1 if (is_uncertain or int(ev.get("manual_review_required", 0) or 0) == 1) else 0
                                 is_val = 1
 
                                 if is_corr == 1:
@@ -6262,17 +6293,17 @@ def process_single_student_answer_sheet(
                             awarded = min(max(0.0, float(ev.get("suggested_marks", 0.0) or 0.0)), q_marks)
                             conf = int(ev.get("ai_confidence", 0))
                             fb = ev.get("feedback") or ""
+                            manual_review = 1 if (is_uncertain or int(ev.get("manual_review_required", 0) or 0) == 1) else 0
                             is_corr = int(
                                 ev.get(
                                     "is_correct", 1 if awarded >= q_marks and q_marks > 0 else 0
                                 )
                             )
                             is_val = 1
-                            detected_pages = (
-                                detected_pages_by_qid.get(qid_str)
-                                or pages_by_qnum.get(q_num_local)
-                                or ev.get("detected_on_pages")
-                                or []
+                            detected_pages = _merge_detected_pages(
+                                detected_pages_by_qid.get(qid_str),
+                                pages_by_qnum.get(q_num_local),
+                                ev.get("detected_on_pages"),
                             )
                             student_snippet = ev.get("student_answer_snippet", "") or ""
                         else:
@@ -6290,14 +6321,23 @@ def process_single_student_answer_sheet(
                             fb = (ev.get("feedback") if ev and ev.get("feedback") else None) or "Question was not attempted or not found on the uploaded answer sheet."
                             is_corr = int(ev.get("is_correct", 0)) if ev else 0
                             is_val = 1
-                            detected_pages = (ev.get("detected_on_pages") if ev else []) or []
-                            manual_review = 1 if is_uncertain else 0
+                            detected_pages = _merge_detected_pages(
+                                ev.get("detected_on_pages") if ev else []
+                            )
+                            manual_review = 1 if (manual_review or is_uncertain or (ev and int(ev.get("manual_review_required", 0) or 0) == 1)) else 0
                             student_snippet = (ev.get("student_answer_snippet") if ev else "") or ""
+
+                        page_mismatch = False
+                        if not is_ignored_flag and (is_detected or bool(ev)):
+                            page_mismatch, detected_pages = _detect_page_continuation_mismatch(detected_pages)
+                            if page_mismatch:
+                                manual_review = 1
 
                         meta_payload = json.dumps(
                             {
                                 "detected_pages": detected_pages,
                                 "student_answer": format_math_for_display(student_snippet, is_math=is_math_exam),
+                                "page_continuation_mismatch": page_mismatch,
                             }
                         )
 
