@@ -1427,37 +1427,6 @@
 
           <!-- Question-by-Question Cards Container (Exact Test Reports Layout) -->
           <div class="eval-questions-scroll-list">
-            <ng-template #attentionExplanationBlock let-q="q">
-              <div class="q-attention-explanation"
-                *ngIf="isQuestionNeedsAttention(q) && getQuestionAttentionReasons(q).length > 0">
-                <div class="attention-section-header">
-                  <div class="attention-header-left">
-                    <mat-icon class="attention-header-icon">warning_amber</mat-icon>
-                    <strong class="attention-section-title">Why does this question need attention?</strong>
-                  </div>
-                  <span class="attention-reviewed-pill" *ngIf="isQuestionTeacherReviewed(q)">
-                    <mat-icon>check_circle</mat-icon>
-                    <span>Teacher Reviewed</span>
-                  </span>
-                </div>
-
-                <div class="attention-reasons-list">
-                  <div class="attention-reason-item"
-                    *ngFor="let reason of getQuestionAttentionReasons(q); trackBy: trackByAttentionReason">
-                    <div class="attention-reason-title">{{ reason.title }}</div>
-                    <div class="attention-reason-detail">
-                      <span class="attention-detail-label">Why AI flagged this issue:</span>
-                      <span class="attention-detail-text">{{ reason.whyFlagged }}</span>
-                    </div>
-                    <div class="attention-reason-detail attention-verify-row">
-                      <span class="attention-detail-label">What the teacher needs to verify:</span>
-                      <span class="attention-detail-text">{{ reason.teacherAction }}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </ng-template>
-
             <div class="question-review-card" *ngFor="let q of evaluationQuestions; let qi = index">
               <!-- Card Top Header Row (Exact Test Reports Structure) -->
               <div class="q-head-row">
@@ -1635,10 +1604,33 @@
                 </button>
               </div>
 
-              <!-- Attention Explanation for Objective / MCQ Questions -->
-              <ng-container *ngIf="isObjective(q)">
-                <ng-container *ngTemplateOutlet="attentionExplanationBlock; context: { q: q }"></ng-container>
-              </ng-container>
+              <!-- Contextual Attention Explanation (Descriptive & MCQ) -->
+              <div class="attention-reason-card" *ngIf="getAttentionDetails(q) as attn"
+                [class.is-reviewed]="attn.isReviewed">
+                <div class="attention-header">
+                  <div class="attention-title-wrap">
+                    <mat-icon class="attention-hdr-icon">{{ attn.isReviewed ? 'verified' : 'warning_amber' }}</mat-icon>
+                    <span class="attention-title">WHY DOES THIS QUESTION NEED ATTENTION?</span>
+                  </div>
+                  <span class="attention-status-pill" [class.reviewed]="attn.isReviewed">
+                    {{ attn.isReviewed ? 'Reviewed' : 'Review required' }}
+                  </span>
+                </div>
+                <div class="attention-subtitle">
+                  {{ attn.isReviewed
+                    ? 'A teacher review has been recorded for this flagged question.'
+                    : 'The AI identified an issue that requires teacher verification.' }}
+                </div>
+                <div class="attention-inner-box">
+                  <div class="attention-issue-row">
+                    <mat-icon class="attention-issue-icon">error_outline</mat-icon>
+                    <span class="attention-issue-title">{{ attn.title }}</span>
+                  </div>
+                  <div class="attention-issue-desc">{{ attn.reason }}</div>
+                  <div class="attention-check-label">What should you check?</div>
+                  <div class="attention-check-desc">{{ attn.checkText }}</div>
+                </div>
+              </div>
 
               <!-- Descriptive Section: Student Answer, Model Answer & Feedback -->
               <div class="q-descriptive" *ngIf="isDescriptive(q)">
@@ -1668,9 +1660,6 @@
                   <strong>High-level Feedback</strong>
                   <div class="feedback-text">{{ q.feedback }}</div>
                 </div>
-
-                <!-- Question-Level Needs Attention Explanation (immediately after High-level Feedback, before Points Missed) -->
-                <ng-container *ngTemplateOutlet="attentionExplanationBlock; context: { q: q }"></ng-container>
 
                 <!-- Review Comments (Points Missed / Incorrect / Incomplete Columns) -->
                 <div class="q-review-comments"

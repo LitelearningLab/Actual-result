@@ -888,21 +888,24 @@ EXAM QUESTIONS:
 {expected_q_text}
 
 FOR EACH PAGE:
-1. Inspect the ENTIRE page from top to bottom.
+1. Inspect the ENTIRE primary page from top to bottom.
 2. Pay SPECIAL ATTENTION to:
    - The bottom 15% of the page (look for last questions near the bottom edge).
    - The top 15% of the page.
-   - Text touching the left/right margins.
+   - Text touching the left/right margins of the primary page.
    - Question numbers split or partially cut by page boundaries (e.g. '11)' cut off or near the edge).
-3. Look for handwritten question labels such as:
+3. TWO-PAGE NOTEBOOK SPREAD RULE (CRITICAL):
+   - If a photo captures an open notebook showing part of an adjacent/facing page beyond the center fold/gutter or far edge, IGNORE question numbers or text on that adjacent facing page.
+   - Only record a question on this page if its actual answer body is written on the primary page itself.
+4. Look for handwritten question labels such as:
    - 11), 11., Q11, Q.11, 11(a), 11 (a), Ans 11, Section B 11)
-4. A visible question number is enough to detect the question.
+5. A visible question number is enough to detect the question.
    The question number does NOT need to be perfectly clear if surrounding writing strongly confirms the intended number.
-5. If a question number is partially visible or unclear but there is visual evidence of that question header/answer block, mark it as "uncertain" rather than silently ignoring it.
-6. NEVER identify a question only because its answer contains similar words or concepts.
-7. NEVER assign a question number based on sequential order alone.
-8. A question may continue across pages. Record every page where that question's answer is physically visible.
-9. If a question label appears at the very bottom of one page and its answer continues on the next page, keep the same question number.
+6. If a question number is partially visible or unclear on the primary page and there is visual evidence of that question's answer block, mark it as "uncertain" rather than silently ignoring it.
+7. NEVER identify a question only because its answer contains similar words or concepts.
+8. NEVER assign a question number based on sequential order alone.
+9. A question may continue across pages. Record every page where that question's answer is physically visible.
+10. If a question label appears at the very bottom of one page and its answer continues on the next page, keep the same question number.
 
 IMPORTANT RULE:
 A partially visible question number must NOT automatically be treated as absent.
@@ -1062,7 +1065,7 @@ OUTPUT ONLY THIS JSON:
                 print(f"[QuestionAnchorDetection] JSON parse error: {parse_err}. Falling back to full question list.", flush=True)
                 default_qs = list(sorted(list(set(exam_question_numbers or []))))
                 parsed = {
-                    "pages": [{"page_number": 1, "questions": [{"question_number": qn, "status": "detected"} for qn in default_qs]}],
+                    "pages": [],
                     "all_detected_question_numbers": default_qs,
                     "status": True
                 }
@@ -1331,6 +1334,7 @@ EVALUATION RULES:
      * "incorrect" (label: "Correct"): Factually wrong, scientifically false, or invalid statements/calculations. Return [] if none.
 
 5. FEEDBACK & CONFIDENCE:
+   - "detected_on_pages": Include ONLY the page number(s) where the student's actual answer for this question is written on the primary page. Ignore question numbers peeking from an adjacent/facing notebook page in a two-page spread, and return [] if unattempted.
    - "feedback": 1-2 concise student-friendly sentences explaining what was correct and why the score was awarded.
    - "ai_confidence": Integer between 0 and 100 representing how clearly the student's answer was identified and how reliably it could be evaluated against the rubric. Rate lower if handwriting is illegible, words are crossed out, or the answer is fragmented.
    - Unattempted Questions: If a question is absent from the sheet, visually verify its absence across all pages; set suggested_marks=0.0, is_correct=0, detected_on_pages=[], missing=[{"topic": "Unattempted", "issue": "Entire question unattempted", "label": "Needed", "statement": "Student did not attempt this question"}], incomplete=[], incorrect=[], feedback="Question was not attempted or not found on the uploaded answer sheet.", ai_confidence between 85-100 for clean unattempted empty space, or 40-70 if ambiguous handwriting/scribbles exist.

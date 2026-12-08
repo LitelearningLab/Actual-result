@@ -153,13 +153,6 @@ export interface BulkFileItem {
   splitBatchId?: string;
 }
 
-export interface QuestionAttentionReason {
-  key: string;
-  title: string;
-  whyFlagged: string;
-  teacherAction: string;
-}
-
 @Component({
   selector: 'app-test-evaluation',
   standalone: true,
@@ -426,7 +419,6 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   private dragStartY = 0;
   evaluationCategoryFilter: 'all' | 'needs_attention' | 'reviewed' = 'all';
   aiConfidenceThreshold = 70;
-  private attentionReasonsCache = new WeakMap<object, { cacheKey: string; reasons: QuestionAttentionReason[] }>();
 
   private authSubscription?: Subscription;
 
@@ -3064,102 +3056,102 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     );
   }
 
-  getQuestionAttentionReasons(q: any): QuestionAttentionReason[] {
-    if (!q || typeof q !== 'object' || !this.isQuestionNeedsAttention(q)) {
-      return [];
+  getAttentionDetails(q: any): {
+    title: string;
+    reason: string;
+    checkText: string;
+    isReviewed: boolean;
+  } | null {
+    if (!this.isQuestionNeedsAttention(q)) return null;
+
+    const isReviewed = Boolean(
+      (q.marks_history && q.marks_history.length > 0) ||
+      q.edit_reason ||
+      (q.manual_marks != null && q.manual_marks !== q.ai_marks)
+    );
+
+    const feedback = String(q.feedback || '').trim();
+    const pages = Array.isArray(q.detected_on_page) && q.detected_on_page.length > 0
+      ? `on Page ${q.detected_on_page.join(', ')}`
+      : 'in the answer sheet';
+    const isLowConfidence =
+      q.ai_confidence != null && q.ai_confidence <= this.aiConfidenceThreshold;
+
+    // 1. Unconfirmed strike-out or scribbled correction
+    if (
+      (q.manual_review_required || isLowConfidence) &&
+      /strike|struck|cross(ed)?\s*out|scribbl/i.test(feedback)
+    ) {
+      return {
+        title: 'Unconfirmed strike-out or correction',
+        reason: feedback,
+        checkText: `Inspect ${pages} in the Answer Sheet viewer to confirm which response is the student's intended final answer before finalizing marks.`,
+        isReviewed,
+      };
     }
 
-    const activeComments = (q.review_comments || []).filter((c: any) => c && !c.is_deleted);
-    const cacheKey = `${Boolean(q.manual_review_required)}|${q.ai_confidence ?? ''}|${this.aiConfidenceThreshold}|${activeComments.length}|${q.feedback || ''}`;
-    const cached = this.attentionReasonsCache.get(q);
-    if (cached && cached.cacheKey === cacheKey) {
-      return cached.reasons;
+    // 2. MCQ / Objective ambiguity or letter-vs-text contradiction
+    if (this.isObjective(q) && q.manual_review_required) {
+      return {
+        title: /contradiction|mismatch/i.test(feedback)
+          ? 'Option letter and written text conflict'
+          : 'Unclear or ambiguous MCQ selection',
+        reason:
+          feedback ||
+          'The AI detected an ambiguous or conflicting option selection on the answer sheet.',
+        checkText: `Verify the student's marked option and written text ${pages} against the answer key and update marks if needed.`,
+        isReviewed,
+      };
     }
 
-    const reasons: QuestionAttentionReason[] = [];
-    const objective = this.isObjective(q);
-
-    // 1. Low AI confidence (strictly at or below configured threshold; never flag high confidence)
-    if (q.ai_confidence != null) {
-      const conf = Number(q.ai_confidence);
-      if (!Number.isNaN(conf) && conf <= this.aiConfidenceThreshold) {
-        reasons.push({
-          key: 'low_confidence',
-          title: `Low AI Confidence (${conf}%)`,
-          whyFlagged:
-            conf === 0
-              ? 'AI confidence is 0%, indicating the system could not reliably read or evaluate this response.'
-              : `AI confidence (${conf}%) is at or below the configured review threshold (${this.aiConfidenceThreshold}%).`,
-          teacherAction: objective
-            ? 'Check the marked option or written choice on the answer sheet and confirm the awarded marks.'
-            : 'Compare the transcribed student answer and awarded marks against the scanned answer sheet.'
-        });
-      }
-    }
-
-    // 2. Manual review explicitly flagged (do not independently trigger on continuation pages or clean strike-outs)
+    // 3. Descriptive / general manual review required (off-topic, unclear, illegible)
     if (q.manual_review_required) {
-      const feedbackLower = String(q.feedback || '').toLowerCase();
-      const hasAmbiguityCue = /\b(unclear|ambiguous|illegible|handwriting|overwrit|cross(?:ed)?\s*out|strike[\s-]*out|multiple\s*(?:options|answers))\b/i.test(
-        feedbackLower
-      );
-      reasons.push({
-        key: 'manual_review',
-        title: hasAmbiguityCue ? 'Ambiguous or Unclear Answer' : 'Manual Review Flagged',
-        whyFlagged: hasAmbiguityCue
-          ? 'The evaluation flagged potential ambiguity or readability uncertainty in the student’s written response.'
-          : 'This question was flagged as requiring teacher verification before finalizing the evaluation.',
-        teacherAction: objective
-          ? 'Inspect the scanned answer sheet to confirm the student’s intended option and verify the marks.'
-          : 'Inspect the scanned answer sheet to confirm the student’s intended final answer and verify the awarded marks.'
-      });
+      const isOffTopic = /unrelated|does not match|not match|off-topic/i.test(feedback);
+      return {
+        title: isOffTopic
+          ? 'Answer does not match the question'
+          : 'Unclear or ambiguous final answer',
+        reason:
+          feedback ||
+          'The AI could not reliably verify the student’s final answer from the uploaded sheet.',
+        checkText: `Verify the original answer sheet ${pages} and confirm that the correct answer has been identified before finalizing the evaluation.`,
+        isReviewed,
+      };
     }
 
-    // 3. Active rubric / review comments (missing, incorrect, incomplete)
-    if (activeComments.length > 0) {
-      const counts = { missing: 0, incorrect: 0, incomplete: 0 };
-      const topics: string[] = [];
-      for (const rc of activeComments) {
-        const cat = String(rc.category || 'missing').toLowerCase();
-        if (cat === 'incorrect') counts.incorrect++;
-        else if (cat === 'incomplete') counts.incomplete++;
-        else counts.missing++;
+    // 4. Low AI confidence (at or below configured threshold)
+    if (isLowConfidence) {
+      return {
+        title: `Low AI confidence (${q.ai_confidence}%)`,
+        reason: feedback
+          ? `${feedback} (AI confidence ${q.ai_confidence}% is at or below the ${this.aiConfidenceThreshold}% review threshold.)`
+          : `AI confidence (${q.ai_confidence}%) is at or below the ${this.aiConfidenceThreshold}% review threshold.`,
+        checkText: `Read the student's handwritten response ${pages} and verify that the extracted answer and awarded marks are accurate.`,
+        isReviewed,
+      };
+    }
 
-        const topic = String(rc.topic || '').trim();
-        if (topic && !topics.includes(topic) && topics.length < 3) {
-          topics.push(topic);
-        }
-      }
+    // 5. Descriptive rubric review points (missing / incomplete / incorrect)
+    const activeComments = (q.review_comments || []).filter((c: any) => !c.is_deleted);
+    if (activeComments.length > 0) {
+      const missingCount = activeComments.filter((c: any) => c.category === 'missing').length;
+      const incompleteCount = activeComments.filter((c: any) => c.category === 'incomplete').length;
+      const incorrectCount = activeComments.filter((c: any) => c.category === 'incorrect').length;
 
       const parts: string[] = [];
-      if (counts.missing > 0) parts.push(`${counts.missing} missing point${counts.missing > 1 ? 's' : ''}`);
-      if (counts.incorrect > 0) parts.push(`${counts.incorrect} incorrect point${counts.incorrect > 1 ? 's' : ''}`);
-      if (counts.incomplete > 0) parts.push(`${counts.incomplete} incomplete point${counts.incomplete > 1 ? 's' : ''}`);
+      if (missingCount > 0) parts.push(`${missingCount} missing`);
+      if (incompleteCount > 0) parts.push(`${incompleteCount} incomplete`);
+      if (incorrectCount > 0) parts.push(`${incorrectCount} incorrect`);
 
-      const topicsSuffix = topics.length > 0 ? ` (${topics.join(', ')})` : '';
-      reasons.push({
-        key: 'review_comments',
-        title: `Answer Gaps Detected (${activeComments.length})`,
-        whyFlagged: `AI identified ${parts.join(', ')}${topicsSuffix} when comparing the answer against the rubric.`,
-        teacherAction: 'Verify the flagged points below against the student’s answer sheet and model answer to confirm any deductions.'
-      });
+      return {
+        title: 'Rubric points flagged for review',
+        reason: `AI identified ${parts.join(', ')} rubric point${activeComments.length === 1 ? '' : 's'} in this response.`,
+        checkText: `Compare the flagged points below against the student's answer ${pages} and adjust marks if any deduction needs correction.`,
+        isReviewed,
+      };
     }
 
-    this.attentionReasonsCache.set(q, { cacheKey, reasons });
-    return reasons;
-  }
-
-  isQuestionTeacherReviewed(q: any): boolean {
-    if (!q) return false;
-    return Boolean(
-      (q.marks_history && q.marks_history.length > 0) ||
-        q.edit_reason ||
-        (q.manual_marks != null && q.manual_marks !== q.ai_marks)
-    );
-  }
-
-  trackByAttentionReason(_index: number, item: QuestionAttentionReason): string {
-    return item.key;
+    return null;
   }
 
   get evaluationQuestions(): any[] {
