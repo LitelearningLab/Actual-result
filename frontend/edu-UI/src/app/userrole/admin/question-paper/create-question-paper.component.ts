@@ -3110,9 +3110,9 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
         firstQHeight = this.estimateQuestionHeight(questions[0], sec, isAnswerKey);
       }
 
-      // Check if section header fits on current page WITH at least one question
+      // Check if section header fits on current page WITH its first question
       const neededForSecAndFirstQ =
-        secHeaderHeight + (questions.length > 0 ? Math.min(firstQHeight, 65) : 15);
+        secHeaderHeight + (questions.length > 0 ? firstQHeight : 15);
       if (
         currentPageItems.length > 0 &&
         currentUsedHeight + neededForSecAndFirstQ > currentCapacity
@@ -3137,7 +3137,13 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
         const globalNum = this.getGlobalQuestionIndex(secIdx, qIdx);
         const qHeight = this.estimateQuestionHeight(q, sec, isAnswerKey);
 
-        if (currentPageItems.length > 0 && currentUsedHeight + qHeight > currentCapacity) {
+        const onlySectionHeaderOnPage =
+          currentPageItems.length === 1 && currentPageItems[0].type === 'section-header';
+        if (
+          currentPageItems.length > 0 &&
+          !onlySectionHeaderOnPage &&
+          currentUsedHeight + qHeight > currentCapacity
+        ) {
           commitPage();
         }
 

@@ -18,6 +18,16 @@ export class MathService {
       .replace(/'/g, '&#39;');
   }
 
+  /** Escapes HTML and converts Markdown bold (**text**) with word boundaries to <strong>. */
+  private formatPlainTextHtml(text: string): string {
+    return this.escapeHtml(text)
+      .replace(
+        /(^|[\s(>])(\*\*([^\s*](?:[^*]*[^\s*])?)\*\*)(?=[\s.,;:!?)]|$)/g,
+        '$1<strong>$3</strong>'
+      )
+      .replace(/\r?\n/g, '<br/>');
+  }
+
   public isMathSubject(subject?: string): boolean {
     if (!subject) return false;
     const s = subject.toLowerCase().trim();
@@ -52,7 +62,7 @@ export class MathService {
         str = this.formatPlainMathToLatex(str, subject);
       }
       if (!this.hasMathIndicators(str)) {
-        return this.escapeHtml(str).replace(/\r?\n/g, '<br/>');
+        return this.formatPlainTextHtml(str);
       }
     }
 
@@ -450,7 +460,7 @@ export class MathService {
     }
 
     if (matches.length === 0) {
-      return this.escapeHtml(text).replace(/\r?\n/g, '<br/>');
+      return this.formatPlainTextHtml(text);
     }
 
     let result = '';
@@ -482,7 +492,7 @@ export class MathService {
       }
 
       if (textBefore) {
-        result += this.escapeHtml(textBefore).replace(/\r?\n/g, '<br/>');
+        result += this.formatPlainTextHtml(textBefore);
       }
 
       result += m.renderedHtml;
@@ -501,7 +511,7 @@ export class MathService {
         }
       }
       if (remaining) {
-        result += this.escapeHtml(remaining).replace(/\r?\n/g, '<br/>');
+        result += this.formatPlainTextHtml(remaining);
       }
     }
 

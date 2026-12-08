@@ -1358,6 +1358,8 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
                 align-items: center;
                 justify-content: space-between;
                 margin: 14px 0 2px;
+                break-after: avoid;
+                page-break-after: avoid;
               }
               .paper-section-spacer {
                 flex: 1;
@@ -1389,6 +1391,8 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
                 margin-bottom: 6px;
                 color: #333;
                 line-height: 1.25;
+                break-after: avoid;
+                page-break-after: avoid;
               }
               .paper-question-item {
                 margin-bottom: 10px;
@@ -1754,6 +1758,8 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
                 align-items: center;
                 justify-content: space-between;
                 margin: 14px 0 2px;
+                break-after: avoid;
+                page-break-after: avoid;
               }
               .paper-section-spacer {
                 flex: 1;
@@ -1785,6 +1791,8 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
                 margin-bottom: 6px;
                 color: #333;
                 line-height: 1.25;
+                break-after: avoid;
+                page-break-after: avoid;
               }
               .paper-question-item {
                 margin-bottom: 10px;

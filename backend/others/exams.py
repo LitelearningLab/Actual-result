@@ -7514,6 +7514,7 @@ def remove_answer_sheet(request, current_user=None):
 import threading
 
 _SPLIT_JOBS = {}
+_SPLIT_JOB_SEGMENT_BYTES = {}  # batch_id -> {seg_idx: pdf_bytes} (used only when GCS is inactive)
 _SPLIT_JOBS_LOCK = threading.Lock()
 
 
@@ -7533,6 +7534,7 @@ def cancel_split_multi_student_job(batch_id):
             if job.get("job_status") == "scanning":
                 job["job_status"] = "cancelled"
                 job["statusMessage"] = "Scanning cancelled"
+        _SPLIT_JOB_SEGMENT_BYTES.pop(str(batch_id), None)
     return {"status": True, "statusMessage": "Scanning cancelled"}, 200
 
 
@@ -7928,13 +7930,8 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
             "matched_by": "Unidentified"
         }
 
-    # 4. Determine Segments in Background Worker
+    # 4. Determine Segments in Background Worker (in-memory + GCS, no local disk folder)
     batch_id = str(uuid.uuid4())
-    temp_dir = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "static", "uploads", "temp_bulk_splits", batch_id
-    )
-    os.makedirs(temp_dir, exist_ok=True)
     original_filename = uploaded_file.filename if uploaded_file and uploaded_file.filename else "multistudent.pdf"
 
     with _SPLIT_JOBS_LOCK:
@@ -7957,6 +7954,7 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
 
     def _run_split_worker():
         segments = []
+        segment_bytes_map = {}
         any_credit_exhausted = False
 
         def _is_cancelled():
@@ -8197,16 +8195,17 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
                         "pages": unmatched_pages,
                     }
 
-                # 5. Extract and save sub-PDFs for each unique student combining ALL their pages
+                # 5. Extract sub-PDFs in memory for each unique student combining ALL their pages (no disk writes)
                 segments = []
                 for s_idx, (st_key, s_data) in enumerate(student_page_groups.items()):
                     p_list = sorted(s_data["pages"])
                     sub_pdf_filename = f"segment_{s_idx}.pdf"
+                    gcs_seg_path = f"split_batches/{exam_id}/{batch_id}/{sub_pdf_filename}"
                     try:
                         sub_doc = fitz.open()
                         for p_i in p_list:
                             sub_doc.insert_pdf(doc, from_page=p_i, to_page=p_i)
-                        sub_doc.save(os.path.join(temp_dir, sub_pdf_filename))
+                        segment_bytes_map[s_idx] = sub_doc.tobytes()
                         sub_doc.close()
                     except Exception as split_err:
                         print(f"[split_multi_student_pdf] Error splitting segment {s_idx}: {split_err}")
@@ -8227,47 +8226,49 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
                         "confidence": s_data["confidence"],
                         "matched_by": s_data["matched_by"],
                         "sub_pdf_file": sub_pdf_filename,
+                        "gcs_path": gcs_seg_path,
                         "thumbnail_url": page_data[p_list[0]]["thumb_b64"],
                     })
 
             doc.close()
 
-            # Save manifest for confirmation step
+            # Build manifest in memory and persist directly to GCS (or RAM fallback if GCS is inactive)
             manifest_data = {
                 "batch_id": batch_id,
                 "exam_id": str(exam_id),
                 "total_pages": total_pages,
                 "created_at": datetime.utcnow().isoformat(),
+                "original_filename": original_filename,
                 "segments": segments
             }
-            with open(os.path.join(temp_dir, "manifest.json"), "w", encoding="utf-8") as mf:
-                json.dump(manifest_data, mf, indent=2)
-
-            # Persist split PDFs and manifest to GCS so they survive shutdowns/restarts
+            uploaded_to_gcs = False
             try:
                 from others.gcs_service import gcs_storage
-                if gcs_storage.is_gcs_active():
+                if gcs_storage.is_gcs_active() and segment_bytes_map:
                     for seg in segments:
                         seg_idx = seg.get("segment_index")
                         seg_fname = f"segment_{seg_idx}.pdf"
-                        seg_fpath = os.path.join(temp_dir, seg_fname)
-                        if os.path.exists(seg_fpath):
-                            with open(seg_fpath, "rb") as sf:
-                                gcs_storage.upload_media(
-                                    file_bytes=sf.read(),
-                                    filename=seg_fname,
-                                    exact_object_path=f"split_batches/{exam_id}/{batch_id}/{seg_fname}",
-                                    expected_type="pdf",
-                                )
-                    manifest_data["original_filename"] = original_filename
+                        seg_bytes = segment_bytes_map.get(seg_idx)
+                        if seg_bytes:
+                            gcs_storage.upload_media(
+                                file_bytes=seg_bytes,
+                                filename=seg_fname,
+                                exact_object_path=f"split_batches/{exam_id}/{batch_id}/{seg_fname}",
+                                expected_type="pdf",
+                            )
                     gcs_storage.upload_media(
                         file_bytes=json.dumps(manifest_data, indent=2).encode("utf-8"),
                         filename="latest_batch.json",
                         exact_object_path=f"split_batches/{exam_id}/latest_batch.json",
                         expected_type="any",
                     )
+                    uploaded_to_gcs = True
             except Exception as gcs_split_err:
                 print(f"[split_multi_student_pdf] GCS backup warning: {gcs_split_err}")
+
+            if not uploaded_to_gcs and segment_bytes_map:
+                with _SPLIT_JOBS_LOCK:
+                    _SPLIT_JOB_SEGMENT_BYTES[batch_id] = segment_bytes_map
 
             matched_count = sum(1 for s in segments if s.get("is_matched") and s.get("user_id"))
             unmatched_count = len(segments) - matched_count
@@ -8357,11 +8358,10 @@ def confirm_and_enqueue_split_evaluations(request, current_user=None):
     if not batch_id or not exam_id:
         return {"status": False, "statusMessage": "batch_id and exam_id are required"}, 400
 
-    temp_dir = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "static", "uploads", "temp_bulk_splits", str(batch_id)
-    )
     from others.gcs_service import gcs_storage
+
+    with _SPLIT_JOBS_LOCK:
+        ram_segments = _SPLIT_JOB_SEGMENT_BYTES.get(str(batch_id), {})
 
     student_tasks = []
     for mapping in confirmed_mappings:
@@ -8374,16 +8374,14 @@ def confirm_and_enqueue_split_evaluations(request, current_user=None):
             continue
 
         pdf_filename = f"segment_{seg_idx}.pdf"
-        pdf_path = os.path.join(temp_dir, pdf_filename)
         pdf_bytes = None
-        if os.path.exists(pdf_path):
-            with open(pdf_path, "rb") as f:
-                pdf_bytes = f.read()
-        elif gcs_storage.is_gcs_active():
+        if gcs_storage.is_gcs_active():
             try:
                 pdf_bytes = gcs_storage.download_media_bytes(f"split_batches/{exam_id}/{batch_id}/{pdf_filename}")
             except Exception:
                 pdf_bytes = None
+        if not pdf_bytes:
+            pdf_bytes = ram_segments.get(seg_idx)
 
         if pdf_bytes:
             target_filename = f"{student_name.replace(' ', '_')}_answersheet.pdf"
@@ -8413,6 +8411,9 @@ def confirm_and_enqueue_split_evaluations(request, current_user=None):
         current_user=current_user,
         explicit_inst_id=target_inst_id
     )
+
+    with _SPLIT_JOBS_LOCK:
+        _SPLIT_JOB_SEGMENT_BYTES.pop(str(batch_id), None)
 
     try:
         if gcs_storage.is_gcs_active():

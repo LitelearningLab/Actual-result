@@ -85,6 +85,7 @@ export interface MultiStudentSplitSegment {
   matched_by: string;
   thumbnail_url: string;
   sub_pdf_file?: string;
+  gcs_path?: string;
 }
 
 export interface MultiStudentSplitBatch {
@@ -6799,7 +6800,10 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         };
         this.loadModalPdf(file, objectUrl, segmentStartPage, segmentEndPage, pageNumbers);
       } else if (subPdfFile && splitBatchId) {
-        const subPdfUrl = `${API_BASE}/uploads/media/temp_bulk_splits/${splitBatchId}/${subPdfFile}`;
+        const gcsPath =
+          segmentData?.gcs_path ||
+          `split_batches/${this.selectedExamId}/${splitBatchId}/${subPdfFile}`;
+        const subPdfUrl = `${API_BASE}/get-media-content?gcs_path=${encodeURIComponent(gcsPath)}`;
         const safeUrl = this.sanitizer.bypassSecurityTrustResourceUrl(subPdfUrl);
         this.previewAnswerSheet = {
           fileName,

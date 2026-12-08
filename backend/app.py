@@ -1477,7 +1477,20 @@ def get_media_content():
         return jsonify({"status": False, "statusMessage": "gcs_path or url is required"}), 400
 
     try:
-        data = gcs_storage.download_media_bytes(gcs_path)
+        data = None
+        if gcs_path.startswith("split_batches/") and not gcs_storage.is_gcs_active():
+            parts = gcs_path.split("/")
+            if len(parts) == 4 and parts[3].startswith("segment_") and parts[3].endswith(".pdf"):
+                try:
+                    b_id = parts[2]
+                    s_idx = int(parts[3].replace("segment_", "").replace(".pdf", ""))
+                    from others.exams import _SPLIT_JOB_SEGMENT_BYTES, _SPLIT_JOBS_LOCK
+                    with _SPLIT_JOBS_LOCK:
+                        data = (_SPLIT_JOB_SEGMENT_BYTES.get(b_id) or {}).get(s_idx)
+                except Exception:
+                    data = None
+        if data is None:
+            data = gcs_storage.download_media_bytes(gcs_path)
         mime_type, _ = mimetypes.guess_type(gcs_path)
         if not mime_type:
             mime_type = "application/octet-stream"
