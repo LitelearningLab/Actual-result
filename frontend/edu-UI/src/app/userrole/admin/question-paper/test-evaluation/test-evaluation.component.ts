@@ -469,16 +469,21 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   };
 
   private syncBatchProgressFromBulk(statusOverride?: 'processing' | 'completed' | 'stopped'): void {
-    const completed = Number(this.bulkProgress.completed || 0);
+    const totalEnrolled = this.students.length > 0 ? this.students.length : Number(this.bulkProgress.total || 0);
+    const evaluatedCount = this.students.filter((s) => this.isStudentAlreadyEvaluated(s)).length;
     const failed = Number(this.bulkProgress.failed || 0);
-    const total = Number(this.bulkProgress.total || 0);
-    const processed = total > 0 ? Math.min(completed + failed, total) : completed + failed;
+    const processed = totalEnrolled > 0 ? Math.min(evaluatedCount, totalEnrolled) : evaluatedCount;
     this.batchProgressSummary = {
       processed,
-      total,
+      total: totalEnrolled,
       failed,
-      status: statusOverride || (total > 0 ? 'processing' : 'idle')
+      status: statusOverride || (totalEnrolled > 0 ? 'processing' : 'idle')
     };
+  }
+
+  private syncSingleEvalBatchSummary(): void {
+    const nextStatus = (this.singleEvalStreams.size === 0 && !this.isBulkEvaluating) ? 'completed' : 'processing';
+    this.syncBatchProgressFromBulk(nextStatus);
   }
   isBulkDetailsExpanded: boolean = false;
   studentLiveList: StudentLiveProgress[] = [];
@@ -2354,6 +2359,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       100,
       Math.round((this.bulkProgress.completed / Math.max(1, this.bulkProgress.total)) * 100)
     );
+    this.syncBatchProgressFromBulk('processing');
 
     const liveCard: StudentLiveProgress = {
       userId: uid,
@@ -2407,6 +2413,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           liveCard.statusPhase = 'Failed';
           this.bulkProgress.failed += 1;
           this.recalculateKpiTotals();
+          this.syncSingleEvalBatchSummary();
           this.filterStudents();
           this.cdr.detectChanges();
           notify(res?.statusMessage || 'Failed to start AI evaluation.', 'error');
@@ -2534,6 +2541,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
             }
           }
           this.recalculateKpiTotals();
+          this.syncSingleEvalBatchSummary();
           this.filterStudents();
           this.cdr.detectChanges();
           notify(data?.statusMessage || 'Answer sheet evaluated successfully.', 'success');
@@ -2551,6 +2559,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           liveCard.statusPhase = 'Failed';
           this.bulkProgress.failed += 1;
           this.recalculateKpiTotals();
+          this.syncSingleEvalBatchSummary();
           this.filterStudents();
           this.cdr.detectChanges();
           notify(errMsg, 'error');
@@ -2579,6 +2588,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         liveCard.statusPhase = 'Failed';
         this.bulkProgress.failed += 1;
         this.recalculateKpiTotals();
+        this.syncSingleEvalBatchSummary();
         this.filterStudents();
         this.cdr.detectChanges();
         console.error('Error auto-uploading matched sheet:', err);
@@ -6199,6 +6209,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           }
         });
         if (stoppedAny) {
+          this.syncBatchProgressFromBulk('stopped');
           this.studentLiveList = [];
           this.bulkProgress = { total: 0, completed: 0, failed: 0, percentage: 0, message: '' };
           this.recalculateKpiTotals();
