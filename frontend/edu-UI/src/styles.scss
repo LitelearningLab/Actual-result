@@ -1062,6 +1062,138 @@ button[mat-flat-button][color="primary"]:hover mat-icon {
   }
 }
 
+.needs-attention-hover-card {
+  pointer-events: none;
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 0.625rem;
+  padding: 0.75rem 0.9rem;
+  max-width: 390px;
+  box-shadow: 0 12px 28px -6px rgba(15, 23, 42, 0.45), 0 6px 12px -4px rgba(15, 23, 42, 0.3);
+  font-size: 0.76rem;
+  line-height: 1.45;
+  text-align: left;
+
+  .nahc-title {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: #93c5fd;
+    margin-bottom: 0.45rem;
+  }
+
+  .nahc-list {
+    margin: 0;
+    padding-left: 1.05rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.28rem;
+
+    li {
+      color: #e2e8f0;
+
+      strong {
+        color: #ffffff;
+        font-weight: 600;
+      }
+    }
+  }
+}
+
+/* Compact, polished Answer Sheet Page selector dropdown panel */
+.mat-mdc-select-panel.sheet-page-select-panel {
+  width: 210px !important;
+  min-width: 210px !important;
+  padding: 6px !important;
+  border-radius: 0.625rem !important;
+  border: 1px solid #e2e8f0 !important;
+  box-shadow: 0 12px 28px -6px rgba(15, 23, 42, 0.16), 0 4px 10px -2px rgba(15, 23, 42, 0.08) !important;
+  max-height: 290px !important;
+
+  .select-search-option.sheet-page-search {
+    position: sticky;
+    top: -6px;
+    z-index: 10;
+    background: #ffffff;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.5rem;
+    margin: 0 0 0.35rem 0;
+    border: 1px solid #cbd5e1;
+    border-radius: 0.375rem;
+
+    &:focus-within {
+      border-color: #2563eb;
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+    }
+
+    .page-search-icon {
+      font-size: 16px;
+      width: 16px;
+      height: 16px;
+      color: #64748b;
+      flex-shrink: 0;
+    }
+
+    .select-search-input {
+      width: 100%;
+      border: none;
+      outline: none;
+      background: transparent;
+      font-size: 0.8125rem;
+      color: #0f172a;
+      padding: 0.15rem 0;
+
+      &::placeholder {
+        color: #94a3b8;
+      }
+    }
+  }
+
+  .mat-mdc-option {
+    min-height: 36px !important;
+    height: 36px !important;
+    padding: 0 10px !important;
+    border-radius: 0.375rem !important;
+    margin-bottom: 2px;
+
+    .mdc-list-item__primary-text {
+      width: 100%;
+    }
+
+    &:hover:not(.mdc-list-item--disabled) {
+      background: #f1f5f9 !important;
+    }
+
+    &.mdc-list-item--selected:not(.mdc-list-item--disabled) {
+      background: #eff6ff !important;
+
+      .page-option-row {
+        color: #1d4ed8;
+        font-weight: 600;
+      }
+    }
+  }
+
+  .page-option-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: #1e293b;
+    white-space: nowrap;
+
+    .chip-dot {
+      font-size: 0.625rem;
+      line-height: 1;
+      color: #10b981;
+      flex-shrink: 0;
+    }
+  }
+}
+
 /* Global Required Field Indicator */
 .required-star,
 .required-mark {

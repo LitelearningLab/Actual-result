@@ -1149,7 +1149,7 @@
         <div class="header-nav-row" *ngIf="!isOpenedFromReport">
           <button type="button" class="btn-back-students" (click)="closeStudentEvaluation()">
             <mat-icon>arrow_back</mat-icon>
-            <span>Back to Students</span>
+            <span>Back to List</span>
           </button>
           <div class="header-right-meta">
             <span class="institute-badge-pill">
@@ -1303,13 +1303,37 @@
               </span>
             </div>
 
-            <!-- Page Navigation Tabs (Page 1, Page 2...) -->
-            <div class="page-tabs-scroller" *ngIf="evaluationPages.length > 0">
-              <button type="button" *ngFor="let p of evaluationPages; let pi = index" class="page-tab-chip"
-                [class.active-page-tab]="pi === activeSheetPageIndex" (click)="selectSheetPage(pi)">
-                <span class="chip-dot">●</span>
-                <span>Page {{ p.page_number }}</span>
-              </button>
+            <!-- Page Selector Dropdown with Search Box -->
+            <div class="page-dropdown-wrap" *ngIf="evaluationPages.length > 0">
+              <mat-form-field appearance="outline" class="page-select-field" subscriptSizing="dynamic">
+                <mat-select [value]="activeSheetPageIndex" (selectionChange)="selectSheetPage($event.value)"
+                  (openedChange)="!$event && onSheetPageSearchChange('')" panelWidth="210px"
+                  panelClass="sheet-page-select-panel" aria-label="Select answer sheet page">
+                  <mat-select-trigger>
+                    <span class="page-select-trigger-inner">
+                      <span class="chip-dot">●</span>
+                      <span>Page {{ currentSheetPage?.page_number || (activeSheetPageIndex + 1) }}</span>
+                    </span>
+                  </mat-select-trigger>
+                  <div class="select-search-option sheet-page-search" (click)="$event.stopPropagation()">
+                    <mat-icon class="page-search-icon">search</mat-icon>
+                    <input matInput class="select-search-input" placeholder="Search page..."
+                      [ngModel]="sheetPageSearch" (ngModelChange)="onSheetPageSearchChange($event)"
+                      [ngModelOptions]="{ standalone: true }"
+                      (click)="$event.stopPropagation()" (keydown)="stopFilterSearchEvent($event)"
+                      (keyup)="stopFilterSearchEvent($event)" (input)="stopFilterSearchEvent($event)" />
+                  </div>
+                  <mat-option *ngIf="!filteredSheetPages.length" disabled>
+                    No pages found
+                  </mat-option>
+                  <mat-option *ngFor="let item of filteredSheetPages; trackBy: trackBySheetPage" [value]="item.index">
+                    <span class="page-option-row">
+                      <span class="chip-dot">●</span>
+                      <span>Page {{ item.page.page_number }}</span>
+                    </span>
+                  </mat-option>
+                </mat-select>
+              </mat-form-field>
             </div>
 
             <!-- Zoom Controls & Reset Option -->
@@ -1399,10 +1423,46 @@
 
         <!-- ─── RIGHT COLUMN: Question Evaluation Cards (Exact Test Reports Design) ─── -->
         <div class="questions-evaluation-column-card" *ngIf="splitMode !== 'viewer-expanded'">
-          <!-- Evaluation Top Filter Tabs (All, Needs Attention, Reviewed) -->
+          <!-- Evaluation Top Filter Tabs (Needs Attention, All, AI evaluated Question) -->
           <div class="eval-filter-tabs-row">
             <div class="eval-title-text">Evaluation</div>
             <div class="eval-category-tabs">
+              <button type="button" class="eval-filter-pill-btn"
+                cdkOverlayOrigin #needsAttentionOrigin="cdkOverlayOrigin"
+                [class.active]="evaluationCategoryFilter === 'needs_attention'"
+                (mouseenter)="showNeedsAttentionHelp = true"
+                (mouseleave)="showNeedsAttentionHelp = false"
+                (focus)="showNeedsAttentionHelp = true"
+                (blur)="showNeedsAttentionHelp = false"
+                (click)="evaluationCategoryFilter = 'needs_attention'; showNeedsAttentionHelp = false">
+                <span>Needs attention</span>
+                <span class="count-badge count-warn">{{ needsAttentionQuestionsCount }}</span>
+              </button>
+
+              <ng-template
+                cdkConnectedOverlay
+                [cdkConnectedOverlayOrigin]="needsAttentionOrigin"
+                [cdkConnectedOverlayOpen]="showNeedsAttentionHelp"
+                [cdkConnectedOverlayHasBackdrop]="false"
+                [cdkConnectedOverlayPositions]="[
+                  { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 8 },
+                  { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 8 },
+                  { originX: 'start', originY: 'top', overlayX: 'start', overlayY: 'bottom', offsetY: -8 }
+                ]">
+                <div class="needs-attention-hover-card" role="tooltip">
+                  <div class="nahc-title">What comes under Needs Attention?</div>
+                  <ul class="nahc-list">
+                    <li><strong>Messy handwriting</strong> &mdash; blurry, faint, or hard to read.</li>
+                    <li><strong>Crossed-out answers</strong> &mdash; scratched out or rewritten, so the final answer is unclear.</li>
+                    <li><strong>Option &amp; text mismatch (MCQ)</strong> &mdash; right option with wrong words, or right words with wrong option.</li>
+                    <li><strong>Answer not in choices (MCQ)</strong> &mdash; student wrote something not listed in the options.</li>
+                    <li><strong>Answer skips pages</strong> &mdash; answer jumps across pages with gaps in between.</li>
+                    <li><strong>Unclear question number</strong> &mdash; hard to tell which question was answered.</li>
+                    <li><strong>Low AI confidence</strong> &mdash; AI is unsure (score at or below {{ aiConfidenceThreshold }}%).</li>
+                  </ul>
+                </div>
+              </ng-template>
+
               <button type="button" class="eval-filter-pill-btn" [class.active]="evaluationCategoryFilter === 'all'"
                 (click)="evaluationCategoryFilter = 'all'">
                 <span>All</span>
@@ -1410,16 +1470,9 @@
               </button>
 
               <button type="button" class="eval-filter-pill-btn"
-                [class.active]="evaluationCategoryFilter === 'needs_attention'"
-                (click)="evaluationCategoryFilter = 'needs_attention'">
-                <span>Needs attention</span>
-                <span class="count-badge count-warn">{{ needsAttentionQuestionsCount }}</span>
-              </button>
-
-              <button type="button" class="eval-filter-pill-btn"
                 [class.active]="evaluationCategoryFilter === 'reviewed'"
                 (click)="evaluationCategoryFilter = 'reviewed'">
-                <span>Reviewed</span>
+                <span>AI evaluated Question</span>
                 <span class="count-badge count-ok">{{ reviewedQuestionsCount }}</span>
               </button>
             </div>
@@ -1437,19 +1490,6 @@
                       <span class="q-badge" *ngIf="q.section_name && q.section_name !== 'General'">{{ q.section_name
                         }}</span>
                       <span class="q-badge">{{ q.question_type || 'DESCRIPTIVE' }}</span>
-                      <span class="mark-badge" [ngClass]="{
-                          'mark-muted': isStudentNotEvaluated,
-                          'mark-positive': !isStudentNotEvaluated && (q.marks_awarded || 0) >= (q.max_marks || 1),
-                          'mark-mid': !isStudentNotEvaluated && (q.marks_awarded || 0) > 0 && (q.marks_awarded || 0) < (q.max_marks || 1),
-                          'mark-negative': !isStudentNotEvaluated && (q.marks_awarded || 0) == 0
-                        }">
-                        <ng-container *ngIf="isStudentNotEvaluated">Not Evaluated ({{ q.max_marks }}
-                          Marks)</ng-container>
-                        <ng-container *ngIf="!isStudentNotEvaluated">
-                          {{ q.marks_awarded != null ? q.marks_awarded : 0 }}/{{ q.max_marks }} Marks
-                          ({{ q.max_marks > 0 ? (((q.marks_awarded || 0) / q.max_marks) * 100 | number:'1.0-1') : 0 }}%)
-                        </ng-container>
-                      </span>
                       <span class="q-info ai-confidence-chip" *ngIf="q.ai_confidence">
                         <mat-icon>auto_awesome</mat-icon>
                         <span>AI Confidence: {{ q.ai_confidence }}%</span>
@@ -1465,25 +1505,40 @@
                   </div>
                 </div>
 
-                <!-- Right Side: Teacher Marks Display & Inline Override -->
+                <!-- Right Side: Teacher Marks Choice Chip & Inline Override -->
                 <div class="q-right">
                   <div class="marks-display-mode" *ngIf="!q._editingMarks">
-                    <span class="q-marks" [ngClass]="{
+                    <button type="button" *ngIf="!isStudentReadOnly" class="mark-chip-edit-btn" [ngClass]="{
+                        'mark-muted': isStudentNotEvaluated,
+                        'mark-positive': !isStudentNotEvaluated && (q.marks_awarded || 0) >= (q.max_marks || 1),
+                        'mark-mid': !isStudentNotEvaluated && (q.marks_awarded || 0) > 0 && (q.marks_awarded || 0) < (q.max_marks || 1),
+                        'mark-negative': !isStudentNotEvaluated && (q.marks_awarded || 0) == 0
+                      }" (click)="startEditMarks(q)" [disabled]="evaluationPages.length === 0"
+                      [title]="evaluationPages.length === 0 ? 'Upload answer sheet to edit marks' : 'Edit marks'">
+                      <span class="mark-chip-text">
+                        <ng-container *ngIf="isStudentNotEvaluated">Not Evaluated ({{ q.max_marks }} Marks)</ng-container>
+                        <ng-container *ngIf="!isStudentNotEvaluated">
+                          {{ q.marks_awarded != null ? q.marks_awarded : 0 }}/{{ q.max_marks }} Marks
+                          ({{ q.max_marks > 0 ? (((q.marks_awarded || 0) / q.max_marks) * 100 | number:'1.0-1') : 0 }}%)
+                        </ng-container>
+                      </span>
+                      <mat-icon class="mark-chip-edit-icon">edit</mat-icon>
+                    </button>
+
+                    <span *ngIf="isStudentReadOnly" class="mark-chip-edit-btn is-readonly" [ngClass]="{
                         'mark-muted': isStudentNotEvaluated,
                         'mark-positive': !isStudentNotEvaluated && (q.marks_awarded || 0) >= (q.max_marks || 1),
                         'mark-mid': !isStudentNotEvaluated && (q.marks_awarded || 0) > 0 && (q.marks_awarded || 0) < (q.max_marks || 1),
                         'mark-negative': !isStudentNotEvaluated && (q.marks_awarded || 0) == 0
                       }">
-                      <span class="mark-num">{{ isStudentNotEvaluated ? '—' : (q.marks_awarded != null ? q.marks_awarded
-                        : 0) }}</span>
-                      <span class="mark-sep">/</span>
-                      <span class="mark-total">{{ q.max_marks }}</span>
+                      <span class="mark-chip-text">
+                        <ng-container *ngIf="isStudentNotEvaluated">Not Evaluated ({{ q.max_marks }} Marks)</ng-container>
+                        <ng-container *ngIf="!isStudentNotEvaluated">
+                          {{ q.marks_awarded != null ? q.marks_awarded : 0 }}/{{ q.max_marks }} Marks
+                          ({{ q.max_marks > 0 ? (((q.marks_awarded || 0) / q.max_marks) * 100 | number:'1.0-1') : 0 }}%)
+                        </ng-container>
+                      </span>
                     </span>
-                    <button type="button" class="edit-marks-btn" *ngIf="!isStudentReadOnly" (click)="startEditMarks(q)"
-                      [disabled]="evaluationPages.length === 0"
-                      [title]="evaluationPages.length === 0 ? 'Upload answer sheet to edit marks' : 'Edit marks'">
-                      <mat-icon>edit</mat-icon>
-                    </button>
                   </div>
                 </div>
               </div>
@@ -1632,39 +1687,77 @@
                 </div>
               </div>
 
-              <!-- Descriptive Section: Student Answer, Model Answer & Feedback -->
+              <!-- Descriptive Section: Feedback, Review Grid, Model Answer & Student Answer -->
               <div class="q-descriptive" *ngIf="isDescriptive(q)">
-                <!-- Student Answer Box (Shows what AI / teacher detected on answer sheet) -->
-                <div class="desc-student-answer" *ngIf="hasStudentAnswer(q)">
-                  <div class="student-ans-header">
-                    <mat-icon class="ans-hdr-icon">edit_note</mat-icon>
-                    <span class="student-ans-label">STUDENT'S ANSWER</span>
-                  </div>
-                  <div class="student-ans-text">
-                    <app-math-render [text]="q.student_answer"
-                      [subject]="evaluationDetails?.subject_name || testDetails?.subject"></app-math-render>
-                  </div>
-                </div>
-
-                <!-- Model Answer Box -->
-                <div class="desc-model">
-                  <div class="model-label">MODEL ANSWER</div>
-                  <div class="model-text">
-                    <app-math-render
-                      [text]="q.model_answer || 'No model answer provided in question paper.'"></app-math-render>
-                  </div>
-                </div>
-
-                <!-- Student Evaluation Feedback Box -->
+                <!-- 1. Student Evaluation Feedback Box -->
                 <div class="q-feedback" *ngIf="q.feedback">
                   <strong>High-level Feedback</strong>
                   <div class="feedback-text">{{ q.feedback }}</div>
                 </div>
 
-                <!-- Review Comments (Points Missed / Incorrect / Incomplete Columns) -->
+                <!-- 2. Review Comments Grid (Points Incomplete, Points Missed, Points Incorrect) -->
                 <div class="q-review-comments"
-                  *ngIf="hasReviewComments(q, 'missing') || hasReviewComments(q, 'incorrect') || hasReviewComments(q, 'incomplete')">
+                  *ngIf="hasReviewComments(q, 'incomplete') || hasReviewComments(q, 'missing') || hasReviewComments(q, 'incorrect')">
                   <div class="review-columns" [ngClass]="'cols-' + getNonEmptyCategoryCount(q)">
+                    <!-- Column: Points Incomplete -->
+                    <div class="col incomplete" *ngIf="hasReviewComments(q, 'incomplete')">
+                      <div class="col-header">
+                        <span class="dot yellow"></span>
+                        <h4>Points Incomplete</h4>
+                      </div>
+                      <div class="review-item" *ngFor="let rc of getReviewComments(q, 'incomplete'); let rci = index">
+                        <div class="ri-left">
+                          <span class="ri-icon incomplete">{{ rci + 1 }}</span>
+                        </div>
+                        <div class="ri-body">
+                          <div class="comment-text-display" *ngIf="!rc._editing">
+                            <ng-container *ngIf="rc.topic || rc.statement; else parsedRcIncomp">
+                              <div class="point-issue">
+                                <strong *ngIf="rc.topic">{{ rc.topic }}: </strong>
+                                <span>{{ rc.issue || rc.comment_text }}</span>
+                              </div>
+                              <div class="point-solution" style="color: #16a34a; font-weight: 600; margin-top: 6px;"
+                                *ngIf="rc.statement">
+                                {{ rc.label || 'Complete' }} : <span style="font-weight: 400;">{{ rc.statement }}</span>
+                              </div>
+                            </ng-container>
+                            <ng-template #parsedRcIncomp>
+                              <ng-container *ngIf="parseCard(rc.comment_text) as card; else plainRcIncomp">
+                                <div class="point-issue" *ngIf="card.issue">{{ card.issue }}</div>
+                                <div class="point-solution" style="color: #16a34a; font-weight: 600; margin-top: 6px;">
+                                  {{ card.label }} : <span style="font-weight: 400;">{{ card.solution }}</span>
+                                </div>
+                              </ng-container>
+                              <ng-template #plainRcIncomp>
+                                {{ formatCardText(rc.comment_text) }}
+                              </ng-template>
+                            </ng-template>
+                          </div>
+                          <div class="comment-edit-form" *ngIf="rc._editing">
+                            <textarea [(ngModel)]="rc._editedText" rows="2" class="edit-comment-input"></textarea>
+                          </div>
+                          <div class="comment-actions-links" *ngIf="!isStudentReadOnly">
+                            <a href="javascript:void(0)" class="link-edit" *ngIf="!rc._editing"
+                              (click)="startEditComment(rc)">
+                              <mat-icon>edit</mat-icon> Edit
+                            </a>
+                            <a href="javascript:void(0)" class="link-delete" *ngIf="!rc._editing"
+                              (click)="confirmDeleteComment(rc, q)">
+                              <mat-icon>delete</mat-icon> Delete
+                            </a>
+                            <a href="javascript:void(0)" class="link-save" *ngIf="rc._editing"
+                              (click)="saveReviewComment(rc)">
+                              <mat-icon>check</mat-icon> Save
+                            </a>
+                            <a href="javascript:void(0)" class="link-cancel" *ngIf="rc._editing"
+                              (click)="cancelEditComment(rc)">
+                              <mat-icon>close</mat-icon> Cancel
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
                     <!-- Column: Points Missed -->
                     <div class="col missed" *ngIf="hasReviewComments(q, 'missing')">
                       <div class="col-header">
@@ -1782,79 +1875,55 @@
                         </div>
                       </div>
                     </div>
-
-                    <!-- Column: Points Incomplete -->
-                    <div class="col incomplete" *ngIf="hasReviewComments(q, 'incomplete')">
-                      <div class="col-header">
-                        <span class="dot yellow"></span>
-                        <h4>Points Incomplete</h4>
-                      </div>
-                      <div class="review-item" *ngFor="let rc of getReviewComments(q, 'incomplete'); let rci = index">
-                        <div class="ri-left">
-                          <span class="ri-icon incomplete">{{ rci + 1 }}</span>
-                        </div>
-                        <div class="ri-body">
-                          <div class="comment-text-display" *ngIf="!rc._editing">
-                            <ng-container *ngIf="rc.topic || rc.statement; else parsedRcIncomp">
-                              <div class="point-issue">
-                                <strong *ngIf="rc.topic">{{ rc.topic }}: </strong>
-                                <span>{{ rc.issue || rc.comment_text }}</span>
-                              </div>
-                              <div class="point-solution" style="color: #16a34a; font-weight: 600; margin-top: 6px;"
-                                *ngIf="rc.statement">
-                                {{ rc.label || 'Complete' }} : <span style="font-weight: 400;">{{ rc.statement }}</span>
-                              </div>
-                            </ng-container>
-                            <ng-template #parsedRcIncomp>
-                              <ng-container *ngIf="parseCard(rc.comment_text) as card; else plainRcIncomp">
-                                <div class="point-issue" *ngIf="card.issue">{{ card.issue }}</div>
-                                <div class="point-solution" style="color: #16a34a; font-weight: 600; margin-top: 6px;">
-                                  {{ card.label }} : <span style="font-weight: 400;">{{ card.solution }}</span>
-                                </div>
-                              </ng-container>
-                              <ng-template #plainRcIncomp>
-                                {{ formatCardText(rc.comment_text) }}
-                              </ng-template>
-                            </ng-template>
-                          </div>
-                          <div class="comment-edit-form" *ngIf="rc._editing">
-                            <textarea [(ngModel)]="rc._editedText" rows="2" class="edit-comment-input"></textarea>
-                          </div>
-                          <div class="comment-actions-links" *ngIf="!isStudentReadOnly">
-                            <a href="javascript:void(0)" class="link-edit" *ngIf="!rc._editing"
-                              (click)="startEditComment(rc)">
-                              <mat-icon>edit</mat-icon> Edit
-                            </a>
-                            <a href="javascript:void(0)" class="link-delete" *ngIf="!rc._editing"
-                              (click)="confirmDeleteComment(rc, q)">
-                              <mat-icon>delete</mat-icon> Delete
-                            </a>
-                            <a href="javascript:void(0)" class="link-save" *ngIf="rc._editing"
-                              (click)="saveReviewComment(rc)">
-                              <mat-icon>check</mat-icon> Save
-                            </a>
-                            <a href="javascript:void(0)" class="link-cancel" *ngIf="rc._editing"
-                              (click)="cancelEditComment(rc)">
-                              <mat-icon>close</mat-icon> Cancel
-                            </a>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
                   </div>
                 </div>
 
                 <!-- Status Tags -->
                 <div class="rubric-status-pills-row">
+                  <span class="rubric-status-pill pill-ok" *ngIf="!hasReviewComments(q, 'incomplete')">
+                    ● No incomplete points
+                  </span>
                   <span class="rubric-status-pill pill-ok" *ngIf="!hasReviewComments(q, 'missing')">
                     ● No missed points
                   </span>
                   <span class="rubric-status-pill pill-ok" *ngIf="!hasReviewComments(q, 'incorrect')">
                     ● No incorrect points
                   </span>
-                  <span class="rubric-status-pill pill-ok" *ngIf="!hasReviewComments(q, 'incomplete')">
-                    ● No incomplete points
-                  </span>
+                </div>
+
+                <!-- 3. Model Answer Box (Hidden until View toggle is clicked) -->
+                <div class="desc-model">
+                  <div class="answer-toggle-header">
+                    <div class="model-label">MODEL ANSWER</div>
+                    <button type="button" class="btn-toggle-answer btn-toggle-model"
+                      (click)="q._showModelAnswer = !q._showModelAnswer">
+                      <mat-icon>{{ q._showModelAnswer ? 'visibility_off' : 'visibility' }}</mat-icon>
+                      <span>{{ q._showModelAnswer ? 'Hide' : 'View' }}</span>
+                    </button>
+                  </div>
+                  <div class="model-text" *ngIf="q._showModelAnswer">
+                    <app-math-render
+                      [text]="q.model_answer || 'No model answer provided in question paper.'"></app-math-render>
+                  </div>
+                </div>
+
+                <!-- 4. Student Answer Box (Hidden until View toggle is clicked) -->
+                <div class="desc-student-answer" *ngIf="hasStudentAnswer(q)">
+                  <div class="answer-toggle-header">
+                    <div class="student-ans-header">
+                      <mat-icon class="ans-hdr-icon">edit_note</mat-icon>
+                      <span class="student-ans-label">STUDENT'S ANSWER</span>
+                    </div>
+                    <button type="button" class="btn-toggle-answer btn-toggle-student"
+                      (click)="q._showStudentAnswer = !q._showStudentAnswer">
+                      <mat-icon>{{ q._showStudentAnswer ? 'visibility_off' : 'visibility' }}</mat-icon>
+                      <span>{{ q._showStudentAnswer ? 'Hide' : 'View' }}</span>
+                    </button>
+                  </div>
+                  <div class="student-ans-text" *ngIf="q._showStudentAnswer">
+                    <app-math-render [text]="q.student_answer"
+                      [subject]="evaluationDetails?.subject_name || testDetails?.subject"></app-math-render>
+                  </div>
                 </div>
               </div>
 
@@ -1946,7 +2015,7 @@
             </div>
             <button *ngIf="!isOpenedFromReport" type="button" class="btn-footer-back" (click)="closeStudentEvaluation()">
               <mat-icon>arrow_back</mat-icon>
-              <span>Back to Students List</span>
+              <span>Back to List</span>
             </button>
           </div>
         </div>

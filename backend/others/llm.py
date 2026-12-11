@@ -826,7 +826,7 @@ CRITICAL RULES:
 
 
 def vision_detect_question_anchors(
-    api_client, page_images, exam_question_numbers=None, timeout=45.0, institute_id=None, user_name=None, feature_name="Question Anchor Detection", endpoint="/test-evaluation/upload-answer-sheet", exam_id=None, schedule_id=None, test_type="paper"
+    api_client, page_images, exam_question_numbers=None, timeout=45.0, institute_id=None, user_name=None, feature_name="Question Anchor Detection", endpoint="/test-evaluation/upload-answer-sheet", exam_id=None, schedule_id=None, test_type="paper", rubric_sections=None
 ):
     """
     Phase 1: Question Detection Engine.
@@ -872,7 +872,19 @@ def vision_detect_question_anchors(
         }
 
     expected_q_text = ""
-    if exam_question_numbers:
+    if rubric_sections:
+        lines = ["Expected exam structure (use section headers & question topics ONLY to disambiguate unclear/curved digits):"]
+        for sec in rubric_sections:
+            sec_name = sec.get("section_name") or "Section"
+            lines.append(f"\n[{sec_name}]")
+            for q in sec.get("questions", []):
+                qn = q.get("question_number")
+                qtxt = str(q.get("question_text") or "").strip().replace("\n", " ")
+                if len(qtxt) > 90:
+                    qtxt = qtxt[:87] + "..."
+                lines.append(f"  - Q{qn}: {qtxt}")
+        expected_q_text = "\n" + "\n".join(lines)
+    elif exam_question_numbers:
         expected_q_text = f"\nExpected examination question numbers: {sorted(list(set(exam_question_numbers)))}"
 
     system_prompt = f"""You are a handwritten exam answer-sheet QUESTION DETECTOR.
@@ -882,7 +894,7 @@ Identify which numbered exam questions are physically present in the uploaded pa
 
 DO NOT grade answers.
 DO NOT compare answers with model answers.
-DO NOT infer missing questions from answer content.
+DO NOT invent unattempted questions — only report a question if an answer block for it is actually written on the page.
 
 EXAM QUESTIONS:
 {expected_q_text}
@@ -992,6 +1004,9 @@ OUTPUT ONLY THIS JSON:
         if not data_uri:
             continue
 
+        user_content.append(
+            {"type": "text", "text": f"--- ANSWER SHEET PAGE {page_num} ---"}
+        )
         user_content.append(
             {"type": "image_url", "image_url": {"url": data_uri, "detail": "high"}}
         )
@@ -1299,7 +1314,9 @@ EVALUATION RULES:
        * Accept the option text and set "selected_option_letter" to the letter corresponding to this option.
        * Compare the written text against 'correct_option_text'.
        * If correct: set "suggested_marks": max_marks, "is_correct": 1, "manual_review_required": 0, "missing": [], "incomplete": [], "incorrect": [], "feedback": "Correct. Answer text matches option (<correct_letter>) <correct_text>".
-       * If incorrect: set "suggested_marks": 0.0, "is_correct": 0, "manual_review_required": 0, "feedback": "Incorrect. Answer text does not match correct answer (<correct_letter>) <correct_text>".
+       * If incorrect:
+           - If the written text clearly matches one of the OTHER given options: set "suggested_marks": 0.0, "is_correct": 0, "manual_review_required": 0, "feedback": "Incorrect. Answer text does not match correct answer (<correct_letter>) <correct_text>".
+           - If the written text does NOT match ANY of the given options: set "suggested_marks": 0.0, "is_correct": 0, "manual_review_required": 1, "feedback": "Needs review. Written answer '<written_text>' is not among the given options."
 
      CASE C: BOTH OPTION LETTER AND ANSWER TEXT ARE WRITTEN (e.g., 'd) Equal', 'd) It forms a metal oxide'):
        * NOTE ON LEGACY / EMBEDDED OPTION PREFIXES: If an option's text in 'options' itself begins with an embedded letter prefix (e.g., text is 'D) Optical fiber' even if listed at a different letter), compare the student's written letter against BOTH 'correct_option_letter' and that embedded prefix, and compare the student's written text against the option text without the prefix.
@@ -1316,8 +1333,8 @@ EVALUATION RULES:
            Only if the written letter explicitly points to a DIFFERENT option text while the text matches 'correct_option_text' (e.g., wrote 'a) Equal' when 'a' is 'Mass' and 'd' is 'Equal' with no prefix conflict), set "suggested_marks": 0.0, "is_correct": 0, "manual_review_required": 1, "ai_confidence": 35,
            "feedback": "Incorrect / Mismatch. Answer text matches, but option letter (<letter>) is wrong."
        * If neither matches:
-           Set "suggested_marks": 0.0, "is_correct": 0, "manual_review_required": 0,
-           "feedback": "Incorrect. Neither option letter nor text matches."
+           - If both the written option letter and written text correspond to one of the OTHER valid options in the question: set "suggested_marks": 0.0, "is_correct": 0, "manual_review_required": 0, "feedback": "Incorrect. Selected Option (<letter>) instead of (<correct_letter>) <correct_text>."
+           - If the written text does NOT match any of the given options (or contradicts the written option's text): set "suggested_marks": 0.0, "is_correct": 0, "manual_review_required": 1, "feedback": "Needs review. Written answer '<written_text>' does not match any of the given options."
 
    - If the student crossed out or scribbled an answer and wrote another next to it, extract the final intended answer.
    - If handwriting or chosen option is illegible, scribbled over, or truly ambiguous, do NOT guess:
@@ -1336,13 +1353,13 @@ EVALUATION RULES:
 5. FEEDBACK & CONFIDENCE:
    - "detected_on_pages": Include ONLY the page number(s) where the student's actual answer for this question is written on the primary page. Ignore question numbers peeking from an adjacent/facing notebook page in a two-page spread, and return [] if unattempted.
    - "feedback": 1-2 concise student-friendly sentences explaining what was correct and why the score was awarded.
-   - "ai_confidence": Integer between 0 and 100 representing how clearly the student's answer was identified and how reliably it could be evaluated against the rubric. Rate lower if handwriting is illegible, words are crossed out, or the answer is fragmented.
+   - "ai_confidence": Integer between 0 and 100 representing how clearly the student's answer was identified and how reliably it could be evaluated against the rubric. Rate lower if handwriting is illegible, words are crossed out, or the answer is fragmented. If the handwriting is clearly readable and the answer is wrong or unrelated/off-topic (worth 0 marks), keep "ai_confidence" high (85-100).
    - "manual_review_required": Set to 1 ONLY when:
      * handwriting or the student's answer is illegible, unreadable, or truly ambiguous, OR
      * there is an unconfirmed strike-out or scribbled correction, OR
      * an MCQ has an option-letter vs. written-text conflict/ambiguity, OR
-     * the student's written answer is completely unrelated / off-topic to the asked question.
-     Otherwise set "manual_review_required": 0 (do NOT set it to 1 merely because rubric points are missing, incomplete, or incorrect on a readable, on-topic or cleanly unattempted answer).
+     * an MCQ answer text written by the student does not match any of the given options.
+     Otherwise set "manual_review_required": 0 (do NOT set it to 1 merely because rubric points are missing, incomplete, incorrect, or off-topic/unrelated on a readable descriptive answer or cleanly unattempted answer; readable off-topic descriptive answers must get suggested_marks=0.0, is_correct=0, and manual_review_required=0).
    - Unattempted Questions: If a question is absent from the sheet, visually verify its absence across all pages; set suggested_marks=0.0, is_correct=0, detected_on_pages=[], missing=[{"topic": "Unattempted", "issue": "Entire question unattempted", "label": "Needed", "statement": "Student did not attempt this question"}], incomplete=[], incorrect=[], feedback="Question was not attempted or not found on the uploaded answer sheet.", ai_confidence between 85-100 for clean unattempted empty space, or 40-70 if ambiguous handwriting/scribbles exist.
 
 ALWAYS respond ONLY with a single valid JSON object (no markdown code blocks, no extra text).
@@ -1361,7 +1378,7 @@ OUTPUT JSON STRUCTURE:
       "is_correct": <1 if full marks awarded, 0 otherwise>,
       "ai_confidence": <integer between 0 and 100>,
       "selected_option_letter": "<a|b|c|d or null if unattempted/unclear>",
-      "manual_review_required": <1 if handwriting/answer is illegible/ambiguous, has unconfirmed strike-out, MCQ option/text conflict, or is off-topic/unrelated to the question; otherwise 0>,
+      "manual_review_required": <1 if handwriting/answer is illegible/ambiguous, has unconfirmed strike-out, or MCQ option/text conflict; otherwise 0>,
       "missing": [
         {
           "topic": "<Specific Topic/Concept>",
@@ -1477,6 +1494,9 @@ OUTPUT JSON STRUCTURE:
         if not data_uri:
             continue
 
+        user_content.append(
+            {"type": "text", "text": f"--- ANSWER SHEET PAGE {page_num} ---"}
+        )
         user_content.append(
             {"type": "text", "text": f"--- ANSWER SHEET PAGE {page_num} ---"}
         )

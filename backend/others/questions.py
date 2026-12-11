@@ -2782,13 +2782,18 @@ def extract_questions_from_paper(request):
                         # Options
                         if db_q_type in ["choose", "multi"] and options_list:
                             clean_ans_cmp = re.sub(
-                                r'^\s*(?:\([A-Za-z]\)\s*|[A-Za-z][\)\.\:]\s*|[A-Za-z]-\s+)',
+                                r'^\s*(?:\([A-Za-z0-9]+\)\s*|[A-Za-z0-9]+[\)\.\:\-]\s*)',
                                 '',
                                 str(answer_text or '')
                             ).strip().lower()
                             for opt_idx, opt_val in enumerate(options_list):
                                 opt_str = str(opt_val).strip()
-                                is_corr = 1 if (clean_ans_cmp and (clean_ans_cmp in opt_str.lower() or opt_str.lower() in clean_ans_cmp)) else 0
+                                clean_opt_cmp = re.sub(
+                                    r'^\s*(?:\([A-Za-z0-9]+\)\s*|[A-Za-z0-9]+[\)\.\:\-]\s*)',
+                                    '',
+                                    opt_str
+                                ).strip().lower()
+                                is_corr = 1 if (clean_ans_cmp and clean_opt_cmp and clean_ans_cmp == clean_opt_cmp) else 0
                                 session.add(Option(
                                     question_id=q_uuid,
                                     option_text=opt_str,

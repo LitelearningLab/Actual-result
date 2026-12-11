@@ -402,6 +402,11 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   evaluationDetails: any = null;
   isLoadingEvaluation = false;
   activeSheetPageIndex = 0;
+  sheetPageSearch = '';
+  private _lastRawPagesRef: any = null;
+  private _cachedEvaluationPages: any[] = [];
+  private sheetPageOptions: Array<{ page: any; index: number }> = [];
+  filteredSheetPages: Array<{ page: any; index: number }> = [];
   zoomLevel = 100;
   isOpenedFromReport = false;
 
@@ -420,6 +425,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   private dragStartY = 0;
   evaluationCategoryFilter: 'all' | 'needs_attention' | 'reviewed' = 'all';
   aiConfidenceThreshold = 70;
+  showNeedsAttentionHelp = false;
 
   private authSubscription?: Subscription;
 
@@ -469,25 +475,31 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   };
 
   private syncBatchProgressFromBulk(statusOverride?: 'processing' | 'completed' | 'stopped'): void {
+    const enrolledTotal = this.students.length;
+    const evaluatedCount = this.students.filter((s) => this.isStudentAlreadyEvaluated(s)).length;
+    const tableFailed = this.students.filter((s) => s.status === 'Failed').length;
     const bulkTotal = Number(this.bulkProgress.total || 0);
     const liveTotal = this.studentLiveList.length;
-    const matchedOrEvaluatedTotal = this.students.filter(
-      (s) =>
-        this.isStudentAlreadyEvaluated(s) ||
-        s.isEvaluating ||
-        s.isQueued ||
-        s.isMatched ||
-        !!s.matchedFile ||
-        !!s.rawFile ||
-        !!s.splitSegment
-    ).length;
-    const total = bulkTotal > 0 ? bulkTotal : (liveTotal > 0 ? liveTotal : matchedOrEvaluatedTotal);
 
     const bulkCompleted = Number(this.bulkProgress.completed || 0);
     const liveCompleted = this.studentLiveList.filter((st) => st.status === 'Completed').length;
-    const evaluatedCount = this.students.filter((s) => this.isStudentAlreadyEvaluated(s)).length;
-    const rawProcessed = bulkTotal > 0 ? Math.max(bulkCompleted, liveCompleted) : evaluatedCount;
-    const failed = Number(this.bulkProgress.failed || 0);
+    const liveFailed = this.studentLiveList.filter((st) => st.status === 'Failed').length;
+
+    const isProcessing = statusOverride === 'processing' || this.isBulkEvaluating;
+    let total: number;
+    let rawProcessed: number;
+    let failed: number;
+
+    if (isProcessing) {
+      total = bulkTotal > 0 ? bulkTotal : (liveTotal > 0 ? liveTotal : enrolledTotal);
+      rawProcessed = bulkTotal > 0 ? Math.max(bulkCompleted, liveCompleted) : evaluatedCount;
+      failed = liveTotal > 0 ? liveFailed : Number(this.bulkProgress.failed || 0);
+    } else {
+      total = enrolledTotal > 0 ? enrolledTotal : (bulkTotal > 0 ? bulkTotal : liveTotal);
+      rawProcessed = evaluatedCount;
+      failed = enrolledTotal > 0 ? tableFailed : (liveTotal > 0 ? liveFailed : Number(this.bulkProgress.failed || 0));
+    }
+
     const processed = total > 0 ? Math.min(rawProcessed, total) : rawProcessed;
 
     this.batchProgressSummary = {
@@ -501,6 +513,25 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   private syncSingleEvalBatchSummary(): void {
     const nextStatus = (this.singleEvalStreams.size === 0 && !this.isBulkEvaluating) ? 'completed' : 'processing';
     this.syncBatchProgressFromBulk(nextStatus);
+  }
+
+  private refreshBatchSummaryAfterRemoval(removedUserId?: string): void {
+    if (this.isBulkEvaluating) return;
+    if (removedUserId) {
+      this.studentLiveList = this.studentLiveList.filter(
+        (st) => String(st.userId) !== String(removedUserId)
+      );
+    } else {
+      this.studentLiveList = [];
+    }
+    this.bulkProgress = { total: 0, completed: 0, failed: 0, percentage: 0, message: '' };
+    if (this.batchProgressSummary.status !== 'idle') {
+      if (this.students.some((s) => this.isStudentAlreadyEvaluated(s))) {
+        this.syncBatchProgressFromBulk('completed');
+      } else {
+        this.batchProgressSummary = { processed: 0, total: 0, failed: 0, status: 'idle' };
+      }
+    }
   }
   isBulkDetailsExpanded: boolean = false;
   studentLiveList: StudentLiveProgress[] = [];
@@ -573,7 +604,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   }
 
   ngOnInit(): void {
-    this.pageMeta.setMeta('Test Evaluation');
+    this.pageMeta.setMeta('Paper Evaluation');
     const routeStudentOnly = Boolean(this.route?.snapshot?.data?.['studentReadOnly']);
     const currentUser = this.auth.currentUserValue || JSON.parse(sessionStorage.getItem('user') || '{}');
     const currentRole = String(currentUser?.role || currentUser?.user_role || sessionStorage.getItem('userRole') || '').toLowerCase();
@@ -1319,7 +1350,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
                 combined.push(leg);
               }
             }
-            this.allPublishedExams = combined;
+            this.allPublishedExams = this.sortExamsByCreatedDateDesc(combined);
             if (forDraft) {
               this.updateDraftTestList();
             } else {
@@ -1328,7 +1359,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           },
           error: () => {
             this.isLoadingExams = false;
-            this.allPublishedExams = paperSchedules;
+            this.allPublishedExams = this.sortExamsByCreatedDateDesc(paperSchedules);
             if (forDraft) {
               this.updateDraftTestList();
             } else {
@@ -1344,8 +1375,10 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           next: (legacyRes) => {
             this.isLoadingExams = false;
             const legacyRaw = legacyRes?.data || legacyRes || [];
-            this.allPublishedExams = (Array.isArray(legacyRaw) ? legacyRaw : []).filter(
-              (e: any) => e.published === 1 || e.published === true
+            this.allPublishedExams = this.sortExamsByCreatedDateDesc(
+              (Array.isArray(legacyRaw) ? legacyRaw : []).filter(
+                (e: any) => e.published === 1 || e.published === true
+              )
             );
             if (forDraft) {
               this.updateDraftTestList();
@@ -1428,6 +1461,20 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     }
   }
 
+  private getExamCreatedTimestamp(exam: any): number {
+    if (!exam) return 0;
+    const rawDate = exam.created_date || exam.created_at || exam.start_time || exam.exam_date;
+    if (rawDate) {
+      const parsed = Date.parse(String(rawDate));
+      if (!isNaN(parsed)) return parsed;
+    }
+    return 0;
+  }
+
+  private sortExamsByCreatedDateDesc(list: any[]): any[] {
+    return [...list].sort((a, b) => this.getExamCreatedTimestamp(b) - this.getExamCreatedTimestamp(a));
+  }
+
   updateDraftTestList(): void {
     const ready =
       (!this.isSuperAdmin || !!this.draftInstitute) &&
@@ -1480,6 +1527,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       }
     }
 
+    filtered = this.sortExamsByCreatedDateDesc(filtered);
     this.draftTestList = filtered.map((e) => ({ exam_id: e.exam_id, title: e.title }));
     if (this.draftExamId && !this.draftTestList.some(t => String(t.exam_id) === String(this.draftExamId))) {
       this.draftExamId = '';
@@ -1598,6 +1646,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       }
     }
 
+    filtered = this.sortExamsByCreatedDateDesc(filtered);
     this.testList = filtered.map((e) => ({
       exam_id: e.exam_id,
       title: e.title
@@ -1815,6 +1864,13 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     this.availableStudents = ['Choose student', ...this.students.map((s) => s.name)];
 
     this.recalculateKpiTotals();
+    if (!this.isBulkEvaluating && this.singleEvalStreams.size === 0) {
+      if (this.students.some((s) => this.isStudentAlreadyEvaluated(s))) {
+        this.syncBatchProgressFromBulk('completed');
+      } else if (this.batchProgressSummary.status !== 'processing') {
+        this.batchProgressSummary = { processed: 0, total: 0, failed: 0, status: 'idle' };
+      }
+    }
     this.filterStudents();
 
     // Auto-restore student evaluation view if previously viewing a student
@@ -2256,7 +2312,10 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           student.actionText = 'Evaluating...';
           student.actionClass = 'btn-evaluating-pulse';
 
-          const subPdfUrl = `${API_BASE}/uploads/media/temp_bulk_splits/${student.splitBatchId}/${subPdfFile}`;
+          const gcsPath =
+            student.splitSegment?.gcs_path ||
+            `split_batches/${this.selectedExamId}/${student.splitBatchId}/${subPdfFile}`;
+          const subPdfUrl = `${API_BASE}/get-media-content?gcs_path=${encodeURIComponent(gcsPath)}`;
           this.http.get(subPdfUrl, { responseType: 'blob' }).subscribe({
             next: (blob) => {
               const file = new File([blob], subPdfFile, { type: 'application/pdf' });
@@ -2319,6 +2378,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       sessionStorage.setItem('test_eval_meta', JSON.stringify(this.testDetails));
     }
     this.activeSheetPageIndex = 0;
+    this.sheetPageSearch = '';
     this.zoomLevel = 100;
     this.evaluationCategoryFilter = 'all';
 
@@ -2347,6 +2407,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       questions: [],
       pages: []
     };
+    this.rebuildSheetPageOptions();
 
     this.loadEvaluationDetails(this.selectedExamId, student.user_id);
   }
@@ -2367,8 +2428,18 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     student.completedQuestions = 0;
     student.totalQuestions = undefined;
 
-    // Show progress bar WITHOUT setting isBulkEvaluating = true (keeps other students' file chips visible)
-    if (this.bulkProgress.percentage >= 100 || this.bulkProgress.total === 0) {
+    const closeStream = () => {
+      const existing = this.singleEvalStreams.get(uid);
+      if (existing) {
+        existing.close();
+        this.singleEvalStreams.delete(uid);
+      }
+    };
+    closeStream();
+
+    // Reset stale progress counters whenever no evaluation batch/stream is currently active
+    const hasActiveEvaluation = this.isBulkEvaluating || this.singleEvalStreams.size > 0;
+    if (!hasActiveEvaluation || this.bulkProgress.percentage >= 100 || this.bulkProgress.total === 0) {
       this.bulkProgress = {
         total: 0,
         completed: 0,
@@ -2378,12 +2449,6 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       };
       this.studentLiveList = [];
     }
-    this.bulkProgress.total += 1;
-    this.bulkProgress.percentage = Math.min(
-      100,
-      Math.round((this.bulkProgress.completed / Math.max(1, this.bulkProgress.total)) * 100)
-    );
-    this.syncBatchProgressFromBulk('processing');
 
     const liveCard: StudentLiveProgress = {
       userId: uid,
@@ -2399,19 +2464,19 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     };
     const existingLiveIdx = this.studentLiveList.findIndex(s => s.userId === uid);
     if (existingLiveIdx >= 0) {
+      if (this.studentLiveList[existingLiveIdx].status === 'Failed' && this.bulkProgress.failed > 0) {
+        this.bulkProgress.failed -= 1;
+      }
       this.studentLiveList[existingLiveIdx] = liveCard;
     } else {
+      this.bulkProgress.total += 1;
       this.studentLiveList.push(liveCard);
     }
-
-    const closeStream = () => {
-      const existing = this.singleEvalStreams.get(uid);
-      if (existing) {
-        existing.close();
-        this.singleEvalStreams.delete(uid);
-      }
-    };
-    closeStream();
+    this.bulkProgress.percentage = Math.min(
+      100,
+      Math.round((this.bulkProgress.completed / Math.max(1, this.bulkProgress.total)) * 100)
+    );
+    this.syncBatchProgressFromBulk('processing');
 
     const formData = new FormData();
     formData.append('exam_id', examId);
@@ -2510,12 +2575,13 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           let data: any = {};
           try { data = JSON.parse(e.data); } catch { }
 
+          const finalStatus = this.resolveCompletedEvalStatus(data.data?.display_status);
           student.isEvaluating = false;
           student.isQueued = false;
           student.isUploaded = true;
           const pagesCount = data.data?.total_pages || data.data?.pages?.length || 1;
           student.pagesInfo = `${pagesCount} of ${pagesCount} pages`;
-          student.status = 'AI Evaluated';
+          student.status = finalStatus;
           student.matchedFile = undefined;
           student.splitSegment = undefined;
           student.rawFile = undefined;
@@ -2557,8 +2623,8 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
             const u = currentExam.assigned_users.find((au: any) => String(au.user_id) === uid);
             if (u) {
               u.pages_count = pagesCount;
-              u.evaluation_status = 'AI Evaluated';
-              u.status = 'AI Evaluated';
+              u.evaluation_status = finalStatus;
+              u.status = finalStatus;
               u.score = data.data?.score != null ? data.data.score : u.score;
               u.marks_awarded = data.data?.score != null ? data.data.score : u.marks_awarded;
               u.percentage = data.data?.percentage != null ? data.data.percentage : u.percentage;
@@ -2674,9 +2740,12 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     sessionStorage.removeItem('test_eval_user_id');
     sessionStorage.removeItem('test_eval_student');
     sessionStorage.removeItem('test_eval_meta');
+    this.showNeedsAttentionHelp = false;
+    this.sheetPageSearch = '';
     this.currentView = 'list';
     this.evaluatingStudent = null;
     this.evaluationDetails = null;
+    this.rebuildSheetPageOptions();
     this.pdfDoc = null;
     this.currentLoadedPdfUrl = '';
     if (this.pdfRenderTask) {
@@ -2754,6 +2823,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       this.currentView = 'list';
       this.evaluatingStudent = null;
       this.evaluationDetails = null;
+      this.rebuildSheetPageOptions();
       this.pdfDoc = null;
       this.currentLoadedPdfUrl = '';
       if (this.pdfRenderTask) {
@@ -2812,6 +2882,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           }
 
           this.recalculateKpiTotals();
+          this.refreshBatchSummaryAfterRemoval(String(userId));
           this.filterStudents();
           notify(`Answer sheet and evaluation removed successfully for ${student.name}`, 'info');
           this.refreshData();
@@ -2841,6 +2912,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         this.isLoadingEvaluation = false;
         if (res && res.status) {
           this.evaluationDetails = res;
+          this.rebuildSheetPageOptions();
           if (res.ai_confidence_threshold != null) {
             this.aiConfidenceThreshold = Number(res.ai_confidence_threshold);
           }
@@ -2871,6 +2943,10 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
 
   get evaluationPages(): any[] {
     const rawPages: any[] = this.evaluationDetails?.pages || [];
+    if (rawPages === this._lastRawPagesRef) {
+      return this._cachedEvaluationPages;
+    }
+    this._lastRawPagesRef = rawPages;
     const uniqueMap = new Map<number, any>();
     for (const p of rawPages) {
       const pnum = Number(p.page_number) || 1;
@@ -2878,7 +2954,8 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         uniqueMap.set(pnum, p);
       }
     }
-    return Array.from(uniqueMap.values()).sort((a, b) => a.page_number - b.page_number);
+    this._cachedEvaluationPages = Array.from(uniqueMap.values()).sort((a, b) => a.page_number - b.page_number);
+    return this._cachedEvaluationPages;
   }
 
   get currentSheetPage(): any {
@@ -2989,6 +3066,39 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     }
   }
 
+  private resolveCompletedEvalStatus(displayStatus?: string): 'Need to Check' | 'AI Evaluated' {
+    const norm = String(displayStatus || '').trim().toLowerCase();
+    return norm === 'need to check' || norm === 'need_to_check'
+      ? 'Need to Check'
+      : 'AI Evaluated';
+  }
+
+  private rebuildSheetPageOptions(): void {
+    this.sheetPageOptions = (this.evaluationPages || []).map((page, index) => ({ page, index }));
+    this.filterSheetPageOptions();
+  }
+
+  private filterSheetPageOptions(): void {
+    const q = (this.sheetPageSearch || '').trim().toLowerCase();
+    if (!q) {
+      this.filteredSheetPages = this.sheetPageOptions;
+      return;
+    }
+    this.filteredSheetPages = this.sheetPageOptions.filter(({ page, index }) => {
+      const num = String(page?.page_number ?? (index + 1)).toLowerCase();
+      return num.includes(q) || `page ${num}`.includes(q);
+    });
+  }
+
+  onSheetPageSearchChange(value: string): void {
+    this.sheetPageSearch = value || '';
+    this.filterSheetPageOptions();
+  }
+
+  trackBySheetPage(_idx: number, item: { page: any; index: number }): number {
+    return item.index;
+  }
+
   selectSheetPage(index: number): void {
     if (index >= 0 && index < this.evaluationPages.length) {
       this.activeSheetPageIndex = index;
@@ -3082,11 +3192,23 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     return pct >= this.effectivePassMark;
   }
 
+  private isObjectiveAnswerNotInOptions(q: any): boolean {
+    return Boolean(
+      q &&
+      this.isObjective(q) &&
+      Array.isArray(q.options) &&
+      q.options.length > 0 &&
+      this.hasStudentAnswer(q) &&
+      !this.hasStudentSelectedAnyOption(q)
+    );
+  }
+
   isQuestionNeedsAttention(q: any): boolean {
     if (!q || this.isStudentNotEvaluated) return false;
     return Boolean(
       q.manual_review_required ||
-      (q.ai_confidence != null && q.ai_confidence > 0 && q.ai_confidence <= this.aiConfidenceThreshold)
+      (q.ai_confidence != null && q.ai_confidence > 0 && q.ai_confidence <= this.aiConfidenceThreshold) ||
+      this.isObjectiveAnswerNotInOptions(q)
     );
   }
 
@@ -3178,6 +3300,17 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           ? `${feedback} (AI confidence ${q.ai_confidence}% is at or below the ${this.aiConfidenceThreshold}% review threshold.)`
           : `AI confidence (${q.ai_confidence}%) is at or below the ${this.aiConfidenceThreshold}% review threshold.`,
         checkText: `Read the student's handwritten response ${pages} and verify that the extracted answer and awarded marks are accurate.`,
+        isReviewed,
+      };
+    }
+
+    // 6. Objective answer written by student is not among the given options
+    if (this.isObjectiveAnswerNotInOptions(q)) {
+      const writtenAns = String(q.student_answer || '').trim();
+      return {
+        title: 'Written answer is not in the given options',
+        reason: `The student wrote "${writtenAns}", which does not match any of the available options.`,
+        checkText: `Inspect ${pages} in the Answer Sheet viewer to verify the student's written answer against the choices and adjust marks if needed.`,
         isReviewed,
       };
     }
@@ -3936,12 +4069,13 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         this.isUploading = false;
         notify(res?.statusMessage || 'Answer sheet uploaded successfully.', 'success');
         if (targetStudent) {
+          const finalStatus = this.resolveCompletedEvalStatus(res.data?.display_status);
           const pagesCount = res.data?.total_pages || res.data?.pages?.length || 1;
           targetStudent.pagesInfo = `${pagesCount} of ${pagesCount} pages`;
           targetStudent.missingPagesWarning = undefined;
           targetStudent.isEvaluating = false;
           targetStudent.isQueued = false;
-          targetStudent.status = 'AI Evaluated';
+          targetStudent.status = finalStatus;
           if (res.data?.marks) {
             targetStudent.marks = res.data.marks;
           }
@@ -3961,9 +4095,10 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           if (currentExam && Array.isArray(currentExam.assigned_users)) {
             const u = currentExam.assigned_users.find((au: any) => String(au.user_id) === String(userId));
             if (u) {
+              const finalStatus = this.resolveCompletedEvalStatus(res.data?.display_status);
               u.pages_count = pagesCount;
-              u.evaluation_status = 'AI Evaluated';
-              u.status = 'AI Evaluated';
+              u.evaluation_status = finalStatus;
+              u.status = finalStatus;
               u.score = res.data?.score != null ? res.data.score : u.score;
               u.marks_awarded = res.data?.score != null ? res.data.score : u.marks_awarded;
               u.percentage = res.data?.percentage != null ? res.data.percentage : u.percentage;
@@ -4480,15 +4615,37 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
         if (res && res.status) {
           notify(res.statusMessage || 'Scanned pages saved successfully.', 'success');
           if (targetStudent) {
+            const finalStatus = this.resolveCompletedEvalStatus(res.data?.display_status);
             const pagesCount = res.data?.total_pages || validScanned.length;
             targetStudent.scannedPagesData = [...validScanned];
             targetStudent.pagesInfo = `${pagesCount} of ${pagesCount} pages`;
             targetStudent.missingPagesWarning = undefined;
-            targetStudent.status = 'AI Evaluated';
+            targetStudent.status = finalStatus;
+            if (res.data?.marks) {
+              targetStudent.marks = res.data.marks;
+            }
+            const totalMarksVal = parseFloat(String(this.testDetails?.totalMarks || '').replace(/[^\d.]/g, '')) || 0;
+            const scoreVal = parseFloat(String(targetStudent.marks).split('/')[0]);
+            if (!isNaN(scoreVal) && totalMarksVal > 0) {
+              const studentPct = (scoreVal / totalMarksVal) * 100;
+              targetStudent.result = studentPct >= this.effectivePassMark ? 'Pass' : 'Fail';
+            }
             targetStudent.matchedFile = undefined;
             targetStudent.isUploaded = true;
             targetStudent.actionText = 'Review';
             targetStudent.actionClass = 'btn-solid-blue';
+            const currentExam = this.allPublishedExams.find(e => e.exam_id === examId);
+            if (currentExam && Array.isArray(currentExam.assigned_users)) {
+              const u = currentExam.assigned_users.find((au: any) => String(au.user_id) === String(userId));
+              if (u) {
+                u.pages_count = pagesCount;
+                u.evaluation_status = finalStatus;
+                u.status = finalStatus;
+                u.score = res.data?.score != null ? res.data.score : u.score;
+                u.marks_awarded = res.data?.score != null ? res.data.score : u.marks_awarded;
+                u.percentage = res.data?.percentage != null ? res.data.percentage : u.percentage;
+              }
+            }
             this.recalculateKpiTotals();
             this.filterStudents();
           }
@@ -5982,6 +6139,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
           }
         });
         this.recalculateKpiTotals();
+        this.syncBatchProgressFromBulk('completed');
         this.cdr.detectChanges();
 
         // 3. Fetch fresh evaluation status & marks from the database
@@ -6487,6 +6645,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     fileInputs.forEach((input) => (input.value = ''));
 
     this.recalculateKpiTotals();
+    this.refreshBatchSummaryAfterRemoval(matchedStudent ? String(matchedStudent.user_id) : undefined);
     this.filterStudents();
     notify(`Removed "${fileItem.fileName}"`, 'info');
   }
@@ -6517,6 +6676,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     fileInputs.forEach((input) => (input.value = ''));
 
     this.recalculateKpiTotals();
+    this.refreshBatchSummaryAfterRemoval();
     this.filterStudents();
     this.refreshData();
     notify('All uploaded bulk files have been removed.', 'info');
@@ -6556,6 +6716,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     fileInputs.forEach((input) => (input.value = ''));
 
     this.recalculateKpiTotals();
+    this.refreshBatchSummaryAfterRemoval(String(student.user_id));
     this.filterStudents();
     notify(`Removed attached file for ${student.name}`, 'info');
   }

@@ -4550,8 +4550,14 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     }
 
     const url = `${API_BASE}/generate-paper-answers`;
+
+
+
     this.http.post<any>(url, formData).subscribe({
       next: (res) => {
+
+        
+        
         this.generateAnswersLoading = false;
         if (res && res.status && res.data) {
           const answers = res.data.answers || [];
@@ -4601,19 +4607,22 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
         const isChoose = qType === 'choose' || qType === 'multi' || rawOpts.length > 0;
 
         let initialAns = matched?.answer ? String(matched.answer).trim() : (q.answer || '');
-        let chosenOptIdx = matched?.correct_option_index !== undefined ? Number(matched.correct_option_index) : -1;
+        let chosenOptIdx =
+          matched?.correct_option_index !== undefined && matched?.correct_option_index !== null
+            ? Number(matched.correct_option_index)
+            : -1;
 
         const clonedOpts = rawOpts.map((opt: any, optI: number) => {
           const optText = (typeof opt === 'string' ? opt : opt.text || opt.option_text || opt.value || '').trim();
           let isCorr = false;
           if (chosenOptIdx >= 0 && chosenOptIdx === optI) {
             isCorr = true;
-          } else if (typeof opt === 'object' && (opt.is_correct || opt.isCorrect)) {
+          } else if (chosenOptIdx < 0 && typeof opt === 'object' && (opt.is_correct || opt.isCorrect)) {
             isCorr = true;
-            if (chosenOptIdx < 0) chosenOptIdx = optI;
-          } else if (initialAns && initialAns.toLowerCase().includes(optText.toLowerCase()) && optText.length > 0) {
+            chosenOptIdx = optI;
+          } else if (chosenOptIdx < 0 && initialAns && this.doesAnswerMatchOption(optText, initialAns, optI)) {
             isCorr = true;
-            if (chosenOptIdx < 0) chosenOptIdx = optI;
+            chosenOptIdx = optI;
           }
           return {
             text: optText,
@@ -4624,10 +4633,6 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
         if (isChoose && chosenOptIdx >= 0 && chosenOptIdx < clonedOpts.length) {
           clonedOpts.forEach((o, oI) => o.is_correct = oI === chosenOptIdx);
           if (!initialAns) initialAns = clonedOpts[chosenOptIdx].text;
-        } else if (isChoose && clonedOpts.length > 0 && chosenOptIdx < 0) {
-          chosenOptIdx = 0;
-          clonedOpts[0].is_correct = true;
-          if (!initialAns) initialAns = clonedOpts[0].text;
         }
 
         this.reviewAnswersList.push({
@@ -4639,7 +4644,7 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
           question_type: isChoose ? 'choose' : qType,
           marks: q.marks !== null && q.marks !== undefined ? Number(q.marks) : 1,
           options: clonedOpts,
-          selected_option_idx: chosenOptIdx >= 0 ? chosenOptIdx : 0,
+          selected_option_idx: chosenOptIdx,
           answer: initialAns,
           image_url: q.image_url || (q.media && q.media.length ? (q.media[0].file_url || q.media[0].url) : ''),
           fineTunePrompt: '',
@@ -4657,6 +4662,23 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     // Strip redundant leading prefixes like (A), (a), A., A), A:, etc.
     str = str.replace(/^\(?([a-zA-Z0-9])[\.\)\:\-]\s*/, '').trim();
     return str || String(text).trim();
+  }
+
+  private doesAnswerMatchOption(optText: string, answerText: string, optIdx: number): boolean {
+    const rawAns = String(answerText || '').trim();
+    if (!rawAns) return false;
+
+    const cleanOpt = this.cleanOptionDisplay(optText).toLowerCase();
+    const cleanAns = this.cleanOptionDisplay(rawAns).toLowerCase();
+    if (cleanOpt && cleanAns && cleanOpt === cleanAns) {
+      return true;
+    }
+
+    const letterOnly = rawAns.match(/^\(?([a-zA-Z])\)?[\.\)\:\-]?$/);
+    if (letterOnly) {
+      return letterOnly[1].toUpperCase().charCodeAt(0) - 65 === optIdx;
+    }
+    return false;
   }
 
   fineTuneAnswer(item: any) {
@@ -4688,12 +4710,8 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
               this.onReviewOptionSelected(item, corrIdx);
             }
           } else if (item.options && item.options.length) {
-            const matchedIdx = item.options.findIndex((o: any) =>
-              o.text && newAns && (
-                o.text.toLowerCase() === newAns.toLowerCase() ||
-                newAns.toLowerCase().includes(o.text.toLowerCase()) ||
-                o.text.toLowerCase().includes(newAns.toLowerCase())
-              )
+            const matchedIdx = item.options.findIndex((o: any, idx: number) =>
+              o.text && newAns && this.doesAnswerMatchOption(o.text, newAns, idx)
             );
             if (matchedIdx >= 0) {
               this.onReviewOptionSelected(item, matchedIdx);
@@ -4744,12 +4762,12 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
         const q = sec.questions[item.question_idx];
         q.answer = String(item.answer || '').trim();
         if (q.options && Array.isArray(q.options) && q.options.length > 0) {
-          q.options.forEach((opt: any, optIdx: number) => {
-            const isMatch = optIdx === item.selected_option_idx;
-            if (typeof opt === 'object') {
-              opt.is_correct = isMatch;
-              opt.isCorrect = isMatch;
+          q.options = q.options.map((opt: any, optIdx: number) => {
+            const isMatch = item.selected_option_idx >= 0 && optIdx === item.selected_option_idx;
+            if (typeof opt === 'object' && opt !== null) {
+              return { ...opt, is_correct: isMatch, isCorrect: isMatch };
             }
+            return { text: String(opt ?? ''), is_correct: isMatch, isCorrect: isMatch };
           });
         }
       }
@@ -4807,15 +4825,19 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
         if (matchedAns && matchedAns.answer) {
           q.answer = String(matchedAns.answer).trim();
           if (q.options && Array.isArray(q.options) && q.options.length > 0) {
-            const correctIdx = matchedAns.correct_option_index;
-            q.options.forEach((opt: any, optIdx: number) => {
+            const correctIdx =
+              matchedAns.correct_option_index !== undefined && matchedAns.correct_option_index !== null
+                ? Number(matchedAns.correct_option_index)
+                : -1;
+            q.options = q.options.map((opt: any, optIdx: number) => {
               const optText = (typeof opt === 'string' ? opt : opt.text || opt.option_text || opt.value || '').trim();
-              const isMatch = (correctIdx !== undefined && Number(correctIdx) === optIdx) ||
-                (q.answer.toLowerCase().includes(optText.toLowerCase()) && optText.length > 0);
-              if (typeof opt === 'object') {
-                opt.is_correct = isMatch;
-                opt.isCorrect = isMatch;
+              const isMatch =
+                (correctIdx >= 0 && correctIdx === optIdx) ||
+                (correctIdx < 0 && this.doesAnswerMatchOption(optText, q.answer, optIdx));
+              if (typeof opt === 'object' && opt !== null) {
+                return { ...opt, is_correct: isMatch, isCorrect: isMatch };
               }
+              return { text: optText, is_correct: isMatch, isCorrect: isMatch };
             });
           }
         }
@@ -7322,8 +7344,12 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
       payload.exam_id = this.editExamId;
       this.loader.show();
       const url = `${API_BASE}/update-exam`;
+      console.log('Update Paper URL:', url);
+      console.log('Update Paper Request Payload:', payload);
+      console.log('Update Paper Raw JSON:', JSON.stringify(payload, null, 2));
       this.http.post<any>(url, payload).subscribe({
         next: (res) => {
+          console.log('Update Paper Response:', res);
           try {
             const defaultMsg = isDraft
               ? 'Question paper draft updated successfully'
@@ -7415,9 +7441,13 @@ export class CreateQuestionPaperComponent implements OnInit, AfterViewInit, OnDe
     }
 
     const url = `${API_BASE}/register-exam`;
+    console.log('Create Paper URL:', url);
+    console.log('Create Paper Request Payload:', payload);
+    console.log('Postman Raw JSON:', JSON.stringify(payload, null, 2));
     this.loader.show();
     this.http.post<any>(url, payload).subscribe({
       next: (res) => {
+        console.log('Create Paper Response:', res);
         try {
           const defaultMsg = publish
             ? 'Question paper published successfully'

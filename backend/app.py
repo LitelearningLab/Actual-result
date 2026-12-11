@@ -1562,6 +1562,8 @@ def active_exam_status_route():
 @edu_blueprint.route('/register-exam', methods=['POST'])
 @admin_required
 def register_exam_route():
+    import json
+    print("REGISTER EXAM REQUEST:\n" + json.dumps(request.get_json(silent=True), indent=2, default=str), flush=True)
     current_user = get_current_user_from_request()
     if not is_super_admin(current_user):
         test_mode = str((request.json or {}).get('test_mode', 'online')).lower()
@@ -1572,12 +1574,15 @@ def register_exam_route():
         if not check_admin_page_permission(current_user, page_name, 'add'):
             return jsonify({"status": False, "statusMessage": f"Permission denied: Cannot create {page_name}"}), 403
     response_data, status_code = add_exam(request)
+    print("REGISTER EXAM RESPONSE:", status_code, json.dumps(response_data, indent=2, default=str), flush=True)
     return jsonify(response_data), status_code
 
 
 @edu_blueprint.route('/update-exam', methods=['POST', 'PUT'])
 @admin_required
 def update_exam_route():
+    import json
+    print("UPDATE EXAM REQUEST:\n" + json.dumps(request.get_json(silent=True), indent=2, default=str), flush=True)
     current_user = get_current_user_from_request()
     if not is_super_admin(current_user):
         test_mode = str((request.json or {}).get('test_mode', 'online')).lower()
@@ -1589,6 +1594,7 @@ def update_exam_route():
             return jsonify({"status": False, "statusMessage": f"Permission denied: Cannot edit {page_name}"}), 403
     from others.exams import update_exam
     response_data, status_code = update_exam(request)
+    print("UPDATE EXAM RESPONSE:", status_code, json.dumps(response_data, indent=2, default=str), flush=True)
     return jsonify(response_data), status_code
 
 

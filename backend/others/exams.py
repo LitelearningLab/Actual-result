@@ -1133,6 +1133,22 @@ def _sort_options_deterministically(options):
     return [opt for _, opt in sorted(enumerate(options), key=_sort_key)]
 
 
+def _does_option_match_answer(opt_text, answer_str, opt_idx):
+    """Exact prefix-stripped match (plus single-letter index fallback) without length limits."""
+    ans_raw = str(answer_str or "").strip()
+    if not ans_raw:
+        return False
+    prefix_re = r'^\s*(?:\([A-Za-z0-9]+\)\s*|[A-Za-z0-9]+[\)\.\:\-]\s*)'
+    clean_opt = re.sub(prefix_re, '', str(opt_text or '')).strip().lower()
+    clean_ans = re.sub(prefix_re, '', ans_raw).strip().lower()
+    if clean_opt and clean_ans and clean_opt == clean_ans:
+        return True
+    letter_match = re.match(r'^\(?([A-Za-z])\)?[\.\)\:\-]?$', ans_raw)
+    if letter_match:
+        return (ord(letter_match.group(1).upper()) - 65) == opt_idx
+    return False
+
+
 def _sync_question_answer_options(session, qid, q_item, created_by=None):
     if not qid:
         return
@@ -1148,24 +1164,30 @@ def _sync_question_answer_options(session, qid, q_item, created_by=None):
         is_objective = q_type in ["choose", "multi"] or (raw_options and len(raw_options) > 0)
         if is_objective:
             correct_incoming_idx = None
-            for idx, r_opt in enumerate(raw_options):
-                if isinstance(r_opt, dict) and (
-                    r_opt.get("is_correct") in (1, True, "1", "true")
-                    or r_opt.get("isCorrect") in (1, True, "1", "true")
-                ):
-                    correct_incoming_idx = idx
-                    break
+            raw_corr_idx = q_item.get("correct_option_index")
+            if raw_corr_idx is not None and str(raw_corr_idx).strip() != "":
+                try:
+                    correct_incoming_idx = int(raw_corr_idx)
+                except (TypeError, ValueError):
+                    correct_incoming_idx = None
+
+            if correct_incoming_idx is None:
+                for idx, r_opt in enumerate(raw_options):
+                    if isinstance(r_opt, dict) and (
+                        r_opt.get("is_correct") in (1, True, "1", "true")
+                        or r_opt.get("isCorrect") in (1, True, "1", "true")
+                    ):
+                        correct_incoming_idx = idx
+                        break
 
             if existing_opts:
                 for idx, opt_obj in enumerate(existing_opts):
                     is_corr = 0
-                    if correct_incoming_idx is not None and idx == correct_incoming_idx:
-                        is_corr = 1
-                    elif answer_str and opt_obj.option_text:
-                        o_txt = opt_obj.option_text.strip().lower()
-                        a_txt = answer_str.lower()
-                        if a_txt == o_txt or (len(o_txt) > 2 and o_txt in a_txt) or (len(a_txt) > 2 and a_txt in o_txt):
+                    if correct_incoming_idx is not None:
+                        if idx == correct_incoming_idx:
                             is_corr = 1
+                    elif _does_option_match_answer(opt_obj.option_text, answer_str, idx):
+                        is_corr = 1
                     opt_obj.is_correct = is_corr
             elif raw_options:
                 for idx, r_opt in enumerate(raw_options):
@@ -1175,13 +1197,11 @@ def _sync_question_answer_options(session, qid, q_item, created_by=None):
                         else str(r_opt)
                     ).strip()
                     is_corr = 0
-                    if correct_incoming_idx is not None and idx == correct_incoming_idx:
-                        is_corr = 1
-                    elif answer_str and opt_text:
-                        o_txt = opt_text.lower()
-                        a_txt = answer_str.lower()
-                        if a_txt == o_txt or (len(o_txt) > 2 and o_txt in a_txt) or (len(a_txt) > 2 and a_txt in o_txt):
+                    if correct_incoming_idx is not None:
+                        if idx == correct_incoming_idx:
                             is_corr = 1
+                    elif _does_option_match_answer(opt_text, answer_str, idx):
+                        is_corr = 1
                     session.add(
                         Option(
                             question_id=str(qid),
@@ -5381,6 +5401,53 @@ def _calculate_paper_total_marks(session, target_exam_ids):
     return float(total_possible)
 
 
+def _ev_has_written_attempt(ev):
+    """Return True only when Phase 2 AI found an actual written attempt (not Unattempted)."""
+    if not isinstance(ev, dict):
+        return False
+    rel = str(ev.get("relevance_classification") or "").strip().lower()
+    if rel == "unattempted":
+        return False
+    snippet = str(ev.get("student_answer_snippet") or "").strip()
+    if snippet and snippet.lower() not in ("none", "null", "unattempted"):
+        return True
+    if float(ev.get("suggested_marks") or 0.0) > 0:
+        return True
+    return False
+
+
+def _apply_section_limits_after_eval(rubric_sections, evaluations_by_qid):
+    """
+    Enforce section `max_questions_to_answer` AFTER Phase 2 evaluates actual attempts,
+    so unattempted/phantom Phase-1 numbers never steal a section slot or get marked Ignored.
+    """
+    ignored_qids_set = set()
+    ignored_limit_by_qid = {}
+
+    for sec in rubric_sections:
+        max_q = sec.get("max_questions_to_answer")
+        try:
+            max_q_int = int(max_q) if (max_q is not None and str(max_q).strip() != "") else None
+        except (TypeError, ValueError):
+            max_q_int = None
+
+        if max_q_int is None or max_q_int <= 0:
+            continue
+
+        attempted_qids = []
+        for q in sec.get("questions", []):
+            qid_str = str(q.get("question_id") or "")
+            if qid_str and _ev_has_written_attempt(evaluations_by_qid.get(qid_str)):
+                attempted_qids.append(qid_str)
+
+        if len(attempted_qids) > max_q_int:
+            for dqid in attempted_qids[max_q_int:]:
+                ignored_qids_set.add(dqid)
+                ignored_limit_by_qid[dqid] = max_q_int
+
+    return ignored_qids_set, ignored_limit_by_qid
+
+
 def _filter_paper_eval_sections(rubric_sections, detected_q_nums_set):
     """
     Filters detected handwritten questions per section to at most
@@ -6129,6 +6196,63 @@ def process_single_student_answer_sheet(
 
             exam_rubric = {"exam_id": str(exam_id), "sections": rubric_sections}
 
+            options_by_qid = {
+                str(q["question_id"]): q["options"]
+                for sec in rubric_sections
+                for q in (sec.get("questions") or [])
+                if q.get("options")
+            }
+
+            def _is_objective_answer_outside_options(qid_val, snippet_val):
+                """Return True when a readable MCQ answer text does not match the question's options."""
+                q_opts = options_by_qid.get(str(qid_val)) or []
+                raw = str(snippet_val or "").strip()
+                if not q_opts or not raw:
+                    return False
+                if raw.lower() in ("unattempted", "none", "not answered", "not attempted", "null", "undefined"):
+                    return False
+
+                clean = re.sub(r"\[(unclear|illegible|scratch|scribble)\]", "", raw, flags=re.I)
+                clean = re.sub(r"[*_#]", "", clean)
+                clean = re.sub(r"^OPTION\s+", "", clean, flags=re.I).strip()
+                if not clean:
+                    return True
+
+                def _strip_prefix(txt):
+                    return re.sub(r"^\s*(?:\([a-z]\)\s*|[a-z][\)\.\:]\s*|[a-z]-\s+)", "", str(txt or ""), flags=re.I).strip()
+
+                def _norm(txt):
+                    return re.sub(r"\s+", " ", _strip_prefix(txt)).strip().lower()
+
+                opts_by_letter = {str(o["letter"]).lower(): _norm(o.get("text")) for o in q_opts}
+                all_opt_texts = {t for t in opts_by_letter.values() if t}
+
+                # Case 1: Letter only (e.g., "a", "a)", "(a)", "a.")
+                m_letter_only = re.match(r"^\(?([a-z])\)?[\.\:\-]?$", clean, flags=re.I)
+                if m_letter_only:
+                    return m_letter_only.group(1).lower() not in opts_by_letter
+
+                # Case 2: Letter prefix + text (e.g., "a) Computer")
+                m_prefixed = re.match(r"^\(?([a-z])[\)\.\:\-]\s+(.+)$", clean, flags=re.I)
+                if m_prefixed:
+                    ltr = m_prefixed.group(1).lower()
+                    written_txt = _norm(m_prefixed.group(2))
+                    expected_txt = opts_by_letter.get(ltr)
+                    if expected_txt is None:
+                        return True
+                    if not expected_txt:
+                        return False
+                    return not (written_txt == expected_txt or written_txt in expected_txt or expected_txt in written_txt)
+
+                # Case 3: Text only (e.g., "Computer")
+                if not all_opt_texts:
+                    return False
+                written_norm = _norm(clean)
+                return not any(
+                    written_norm == ot or (len(written_norm) > 2 and (written_norm in ot or ot in written_norm))
+                    for ot in all_opt_texts
+                )
+
             # Direct GCS signed URLs for AI visual analysis (no Base64)
             # Combine all attempt pages (both existing and newly uploaded) for comprehensive AI evaluation
             all_attempt_pages = (
@@ -6234,16 +6358,17 @@ def process_single_student_answer_sheet(
                         )
 
                         q_num_local = exam_q_num_by_qid.get(qid_str)
-                        is_detected = (
-                            (q_num_local in detected_q_nums_set) if detected_q_nums_set else False
+                        if ev_override is not None:
+                            ev = ev_override
+                        else:
+                            ev = evaluations_by_qid.get(qid_str)
+                        has_attempt = _ev_has_written_attempt(ev)
+                        is_detected = has_attempt or (
+                            bool(ev) and bool(ev.get("detected_on_pages")) and str(ev.get("relevance_classification") or "").strip().lower() != "unattempted"
                         )
                         is_uncertain = (
                             (q_num_local in uncertain_q_nums_set) if uncertain_q_nums_set else False
                         )
-                        if ev_override is not None:
-                            ev = ev_override if is_detected else None
-                        else:
-                            ev = evaluations_by_qid.get(qid_str) if is_detected else None
                         manual_review = 1 if (is_uncertain and not ev) else 0
 
                         is_ignored_flag = 1 if qid_str in ignored_qids_set else 0
@@ -6260,22 +6385,26 @@ def process_single_student_answer_sheet(
                                 if limit_num
                                 else "Ignored: Exceeded section maximum attemptable questions limit."
                             )
-                            detected_pages = pages_by_qnum.get(q_num_local) or []
-                            student_snippet = ""
+                            ev_pages = (ev.get("detected_on_pages") if ev else None) or []
+                            detected_pages = _merge_detected_pages(
+                                ev_pages if ev_pages else pages_by_qnum.get(q_num_local)
+                            )
+                            student_snippet = (ev.get("student_answer_snippet") or "").strip() if ev else ""
                         elif is_objective:
                             student_snippet = ev.get("student_answer_snippet", "").strip() if ev else ""
-                            detected_pages = _merge_detected_pages(
-                                detected_pages_by_qid.get(qid_str),
-                                pages_by_qnum.get(q_num_local),
-                                (ev.get("detected_on_pages") if ev else []),
-                            )
                             conf = int(ev.get("ai_confidence", 0)) if (ev and ev.get("ai_confidence") is not None) else 0
 
                             if is_detected and ev:
+                                ev_pages = ev.get("detected_on_pages") or []
+                                detected_pages = _merge_detected_pages(
+                                    ev_pages if ev_pages else (detected_pages_by_qid.get(qid_str) or pages_by_qnum.get(q_num_local))
+                                )
                                 awarded = min(max(0.0, float(ev.get("suggested_marks", 0.0) or 0.0)), q_marks)
                                 is_corr = int(ev.get("is_correct", 0))
                                 fb = ev.get("feedback", "")
-                                manual_review = 1 if (is_uncertain or int(ev.get("manual_review_required", 0) or 0) == 1) else 0
+                                manual_review = 1 if int(ev.get("manual_review_required", 0) or 0) == 1 else 0
+                                if not manual_review and _is_objective_answer_outside_options(qid_str, student_snippet):
+                                    manual_review = 1
                                 is_val = 1
 
                                 if is_corr == 1:
@@ -6284,33 +6413,33 @@ def process_single_student_answer_sheet(
                                 else:
                                     matched_opt_id = None
                             else:
+                                detected_pages = []
                                 awarded = 0.0
                                 is_corr = 0
-                                manual_review = 1 if is_uncertain else 0
+                                manual_review = 1 if (is_uncertain and not ev) else 0
                                 is_val = 1
-                                fb = "Question was not attempted or not found on the uploaded answer sheet."
+                                fb = (ev.get("feedback") if ev and ev.get("feedback") else None) or "Question was not attempted or not found on the uploaded answer sheet."
                         elif is_detected and ev:
                             awarded = min(max(0.0, float(ev.get("suggested_marks", 0.0) or 0.0)), q_marks)
                             conf = int(ev.get("ai_confidence", 0))
                             fb = ev.get("feedback") or ""
-                            manual_review = 1 if (is_uncertain or int(ev.get("manual_review_required", 0) or 0) == 1) else 0
+                            manual_review = 1 if int(ev.get("manual_review_required", 0) or 0) == 1 else 0
                             is_corr = int(
                                 ev.get(
                                     "is_correct", 1 if awarded >= q_marks and q_marks > 0 else 0
                                 )
                             )
                             is_val = 1
+                            ev_pages = ev.get("detected_on_pages") or []
                             detected_pages = _merge_detected_pages(
-                                detected_pages_by_qid.get(qid_str),
-                                pages_by_qnum.get(q_num_local),
-                                ev.get("detected_on_pages"),
+                                ev_pages if ev_pages else (detected_pages_by_qid.get(qid_str) or pages_by_qnum.get(q_num_local))
                             )
                             student_snippet = ev.get("student_answer_snippet", "") or ""
                         else:
                             awarded = min(max(0.0, float(ev.get("suggested_marks", 0.0) or 0.0)), q_marks) if ev else 0.0
                             if ev and ev.get("ai_confidence") is not None:
                                 conf = int(ev["ai_confidence"])
-                            elif is_uncertain:
+                            elif is_uncertain and not ev:
                                 conf = 30
                                 manual_review = 1
                             elif detection_result and detection_result.get("status"):
@@ -6321,10 +6450,8 @@ def process_single_student_answer_sheet(
                             fb = (ev.get("feedback") if ev and ev.get("feedback") else None) or "Question was not attempted or not found on the uploaded answer sheet."
                             is_corr = int(ev.get("is_correct", 0)) if ev else 0
                             is_val = 1
-                            detected_pages = _merge_detected_pages(
-                                ev.get("detected_on_pages") if ev else []
-                            )
-                            manual_review = 1 if (manual_review or is_uncertain or (ev and int(ev.get("manual_review_required", 0) or 0) == 1)) else 0
+                            detected_pages = []
+                            manual_review = 1 if (manual_review or (ev and int(ev.get("manual_review_required", 0) or 0) == 1)) else 0
                             student_snippet = (ev.get("student_answer_snippet") if ev else "") or ""
 
                         page_mismatch = False
@@ -6451,12 +6578,17 @@ def process_single_student_answer_sheet(
                 if cancel_check and cancel_check():
                     return {"status": False, "statusMessage": "Evaluation cancelled by user."}, 499
 
-                # Phase 1: Visually detect physically written question numbers (600s read timeout)
+                # Phase 1: Visually detect physically written question numbers (with section & topic hints)
                 detection_result = vision_detect_question_anchors(
                     client, ai_page_inputs, exam_question_numbers=all_exam_q_nums,
                     timeout=paper_eval_timeout,
                     institute_id=auth_inst_id, feature_name="Question Anchor Detection", endpoint="/test-evaluation/upload-answer-sheet",
-                    exam_id=eff_exam_id, schedule_id=eff_sched_id, test_type="paper"
+                    exam_id=eff_exam_id, schedule_id=eff_sched_id, test_type="paper",
+                    rubric_sections=rubric_sections,
+                )
+                print(
+                    f"[QUESTION_DETECTION_OUTPUT] Exam: {exam_id} | Student: {user_id} | {json.dumps(detection_result, ensure_ascii=False, default=str)}",
+                    flush=True,
                 )
 
                 if not detection_result or not detection_result.get("status"):
@@ -6497,15 +6629,19 @@ def process_single_student_answer_sheet(
                         except (ValueError, TypeError):
                             pass
 
-                    # Phase 2: Evaluate detected and uncertain questions (capped per section by max_questions_to_answer)
-                    eval_sections, ignored_qids_set, ignored_limit_by_qid = _filter_paper_eval_sections(
-                        rubric_sections, detected_q_nums_set
-                    )
-                    # If no questions detected at all, evaluate full rubric (still respecting section caps)
-                    if not eval_sections:
-                        eval_sections, ignored_qids_set, ignored_limit_by_qid = _filter_paper_eval_sections(
-                            rubric_sections, set()
-                        )
+                    # Phase 2: Send full rubric sections so Phase 2 grades every real written answer
+                    # even if Phase 1 missed or misread a handwritten question number.
+                    # Section `max_questions_to_answer` caps are enforced AFTER Phase 2 verifies real attempts.
+                    eval_sections = [
+                        {
+                            "section_name": sec.get("section_name", "Section"),
+                            "questions": list(sec.get("questions", [])),
+                        }
+                        for sec in rubric_sections
+                        if sec.get("questions")
+                    ]
+                    ignored_qids_set = set()
+                    ignored_limit_by_qid = {}
                     eval_rubric = {
                         "exam_id": eff_exam_id,
                         "schedule_id": eff_sched_id,
@@ -6619,6 +6755,10 @@ def process_single_student_answer_sheet(
                         on_question_evaluated=_on_ai_question_done,
                         cancel_check=cancel_check,
                     )
+                    print(
+                        f"[ANSWER_EVALUATION_OUTPUT] Exam: {exam_id} | Student: {user_id} | {json.dumps(ai_eval_result, ensure_ascii=False, default=str)}",
+                        flush=True,
+                    )
                     if not ai_eval_result or not ai_eval_result.get("status"):
                         raw_eval_err = (ai_eval_result or {}).get("error") or "AI evaluation failed."
                         eval_err = str(raw_eval_err.get("message") or raw_eval_err) if isinstance(raw_eval_err, dict) else str(raw_eval_err)
@@ -6633,14 +6773,24 @@ def process_single_student_answer_sheet(
                                 qid = str(ev["question_id"])
                                 evaluations_by_qid[qid] = ev
                                 q_num_val = exam_q_num_by_qid.get(qid)
-                                if q_num_val and q_num_val in pages_by_qnum:
-                                    detected_pages_by_qid[qid] = pages_by_qnum[
-                                        q_num_val
-                                    ]
-                                elif ev.get("detected_on_pages"):
+                                if ev.get("detected_on_pages"):
                                     detected_pages_by_qid[qid] = ev.get(
                                         "detected_on_pages"
                                     )
+                                elif _ev_has_written_attempt(ev) and q_num_val and q_num_val in pages_by_qnum:
+                                    detected_pages_by_qid[qid] = pages_by_qnum[
+                                        q_num_val
+                                    ]
+                        ignored_qids_set, ignored_limit_by_qid = _apply_section_limits_after_eval(
+                            rubric_sections, evaluations_by_qid
+                        )
+                        if ignored_qids_set:
+                            with stream_saved_lock:
+                                for iqid in ignored_qids_set:
+                                    if iqid in stream_saved_qids:
+                                        stream_saved_qids.discard(iqid)
+                                        if stream_counts["completed"] > 0:
+                                            stream_counts["completed"] -= 1
                         if eval_sections and not evaluations_by_qid:
                             ai_failure_msg = "AI evaluation returned no graded answers."
                             ai_failure_code = 502
@@ -7771,7 +7921,7 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
     for p_idx in range(total_pages):
         page = doc[p_idx]
         p_text = page.get_text() or ""
-        pix = page.get_pixmap(dpi=130)
+        pix = page.get_pixmap(dpi=180)
         img_bytes = pix.tobytes("jpeg")
         thumb_b64 = f"data:image/jpeg;base64,{base64.b64encode(img_bytes).decode('utf-8')}"
         page_data.append({
@@ -7806,15 +7956,15 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
         p_text = p_info["text"]
         img_bytes = p_info["img_bytes"]
 
-        # Step A: Fast Text Layer Check
+        # Step A: Fast Text Layer Check (word-boundary match to avoid partial roll/name collisions)
         if p_text and len(p_text.strip()) > 3 and students_roster:
             norm_text = p_text.lower()
             for st in students_roster:
                 st_name = (st.get("name") or "").lower().strip()
                 st_roll = (st.get("roll_no") or "").lower().strip()
-                if (st_name and len(st_name) >= 3 and st_name in norm_text) or (
-                    st_roll and len(st_roll) >= 3 and st_roll in norm_text
-                ):
+                name_hit = bool(st_name and len(st_name) >= 3 and re.search(rf'(?<!\w){re.escape(st_name)}(?!\w)', norm_text))
+                roll_hit = bool(st_roll and len(st_roll) >= 3 and re.search(rf'(?<!\w){re.escape(st_roll)}(?!\w)', norm_text))
+                if name_hit or roll_hit:
                     return {
                         "page_num": p_num,
                         "is_start": True,
@@ -7837,18 +7987,20 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
             system_prompt = (
                 "You are an expert AI vision assistant specializing in handwriting analysis on student exam papers.\n"
                 "Examine this page image carefully. Look at the top, header, corners, title area, and question numbering to determine:\n"
-                "1. Student Identification: Read the handwritten Name and Roll Number / Register Number.\n"
-                "2. Handwriting Ambiguity Resolution: Cursive letters can easily look ambiguous (e.g. cursive 'P' looks like 'B', 'r' looks like 'v', 'n' looks like 'm'). "
-                "Always cross-reference with the Candidate Students Roster as your ground truth. If the handwriting or roll number closely matches a roster student (e.g. 'Bethika 2308' -> Prethika), map it to that official student.\n"
+                "1. Student Identification: Read the handwritten Name and Roll Number / Register Number accurately.\n"
+                "2. Roster Cross-Reference (STRICT): Compare the handwritten name and roll number against Candidate Students Roster.\n"
+                "   - NEVER map a sheet to a roster student whose roll number conflicts with the handwritten roll number (for example, NEVER map '2308' to '2306').\n"
+                "   - Only set 'matched': true and 'user_id' when the handwritten name/roll number unambiguously matches that roster student.\n"
+                "   - If the student is not in the roster or the roll number does not match anyone in the roster, set 'matched': false, 'user_id': null, and still put the exact transcribed name and roll number in 'student_name', 'roll_no', and 'detected_text'.\n"
                 "3. Boundary Detection (is_start): Set 'is_start': true if this page is the start of a student's answer sheet (e.g., contains student name/roll number header, title box, 'Section-A', or Question 1).\n\n"
                 f"Candidate Students Roster:\n{json.dumps(roster_summary, ensure_ascii=False)}\n\n"
                 "Return ONLY a valid JSON object (no markdown, no backticks):\n"
                 '{\n'
                 '  "is_start": true,\n'
                 '  "matched": true,\n'
-                '  "student_name": "<official student name from roster>",\n'
-                '  "roll_no": "<roll number from roster>",\n'
-                '  "user_id": "<user_id from roster>",\n'
+                '  "student_name": "<official student name from roster if matched, else transcribed name>",\n'
+                '  "roll_no": "<roll number from roster if matched, else transcribed roll number>",\n'
+                '  "user_id": "<user_id from roster or null if unmatched>",\n'
                 '  "confidence": 95,\n'
                 '  "detected_text": "<exact handwritten text seen on paper>"\n'
                 '}'
@@ -7859,7 +8011,7 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
                 data_uri = f"data:image/jpeg;base64,{base64_img}"
                 user_content = [
                     {"type": "text", "text": f"Analyze Page {p_num}: detect student name and roll number, match against candidate roster, and check if it starts a student sheet."},
-                    {"type": "image_url", "image_url": {"url": data_uri}}
+                    {"type": "image_url", "image_url": {"url": data_uri, "detail": "high"}}
                 ]
                 resp = client.chat_completion(
                     system_message=system_prompt,
@@ -7914,22 +8066,52 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
                             parsed["page_num"] = p_num
                             parsed["matched_by"] = f"AI Vision on Page {p_num}"
 
-                            # If AI detected the roll number or name but left user_id blank, link with roster:
-                            if not parsed.get("user_id") and (parsed.get("roll_no") or parsed.get("student_name")):
-                                d_roll = str(parsed.get("roll_no") or "").strip().lower()
-                                d_name = str(parsed.get("student_name") or "").strip().lower()
-                                for st in students_roster:
-                                    s_roll = str(st.get("roll_no") or "").strip().lower()
-                                    s_name = str(st.get("name") or "").strip().lower()
-                                    if (d_roll and s_roll and (d_roll == s_roll or d_roll in s_roll or s_roll in d_roll)) or (
-                                        d_name and s_name and (d_name == s_name or d_name in s_name or s_name in d_name)
-                                    ):
-                                        parsed["user_id"] = str(st.get("user_id"))
-                                        parsed["student_name"] = st.get("name")
-                                        parsed["roll_no"] = st.get("roll_no")
-                                        parsed["matched"] = True
-                                        parsed["is_start"] = True
-                                        break
+                            # Verify/link against roster strictly (no partial substring guesses or roll conflicts)
+                            d_uid = str(parsed.get("user_id") or "").strip()
+                            d_roll = str(parsed.get("roll_no") or "").strip().lower()
+                            d_name = str(parsed.get("student_name") or "").strip().lower()
+                            roster_by_uid = {str(st.get("user_id")): st for st in students_roster if st.get("user_id")}
+
+                            if d_uid and d_uid in roster_by_uid:
+                                st = roster_by_uid[d_uid]
+                                s_roll = str(st.get("roll_no") or "").strip().lower()
+                                # Reject if AI transcribed a conflicting roll number
+                                if d_roll and s_roll and d_roll != s_roll:
+                                    parsed["user_id"] = None
+                                    parsed["matched"] = False
+                                else:
+                                    parsed["student_name"] = st.get("name")
+                                    parsed["roll_no"] = st.get("roll_no")
+                                    parsed["matched"] = True
+                            elif d_uid:
+                                # Unknown user_id not in roster
+                                parsed["user_id"] = None
+                                parsed["matched"] = False
+
+                            if not parsed.get("user_id") and (d_roll or d_name):
+                                matched_st = None
+                                if d_roll:
+                                    matched_st = next(
+                                        (st for st in students_roster if str(st.get("roll_no") or "").strip().lower() == d_roll),
+                                        None,
+                                    )
+                                if not matched_st and d_name:
+                                    matched_st = next(
+                                        (
+                                            st for st in students_roster
+                                            if str(st.get("name") or "").strip().lower() == d_name
+                                            and (not d_roll or not str(st.get("roll_no") or "").strip())
+                                        ),
+                                        None,
+                                    )
+                                if matched_st:
+                                    parsed["user_id"] = str(matched_st.get("user_id"))
+                                    parsed["student_name"] = matched_st.get("name")
+                                    parsed["roll_no"] = matched_st.get("roll_no")
+                                    parsed["matched"] = True
+                                    parsed["is_start"] = True
+                                else:
+                                    parsed["matched"] = False
 
                             # If a student was matched, mark as start boundary for that student's section
                             if parsed.get("matched") and (parsed.get("user_id") or parsed.get("student_name")):
@@ -8047,19 +8229,11 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
                             is_m = bool(insp.get("matched"))
                             conf = insp.get("confidence", 85 if is_m else 0)
 
-                            # Only fallback to roster sequence if credits are healthy AND user hasn't exhausted
-                            if not is_m and not any_credit_exhausted and s_idx < len(students_roster):
-                                fallback_st = students_roster[s_idx]
-                                u_id = fallback_st.get("user_id")
-                                s_name = fallback_st.get("name")
-                                r_no = fallback_st.get("roll_no")
-                                is_m = True
-                                conf = 75
-                                insp["matched_by"] = f"Assigned by sequence (Page {pnum})"
-                            elif not is_m:
+                            # Leave unmatched sheets as Unmatched rather than blindly assigning by roster sequence
+                            if not is_m:
                                 u_id = None
-                                s_name = f"Student not identified (Pages {start_idx + 1}–{end_idx + 1})"
-                                r_no = ""
+                                s_name = s_name or f"Student not identified (Pages {start_idx + 1}–{end_idx + 1})"
+                                r_no = r_no or ""
                                 is_m = False
                                 conf = 0
                                 insp["matched_by"] = "Unmatched – AI credits exhausted" if any_credit_exhausted else "Unmatched"
