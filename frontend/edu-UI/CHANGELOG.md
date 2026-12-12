@@ -1,4 +1,24 @@
 # Changelog
+## [2.6.13] - 2026-12-12
+
+### Features & Enhancements
+- **Test Evaluation & Bulk AI Evaluation (`backend/others/bulk_eval_manager.py`, `backend/others/exams.py`, `backend/others/llm.py`, `test-evaluation.component.ts/.html/.scss`)**:
+  - Implemented the `BulkEvaluationManager` backend service and integrated bulk evaluation workflows, filtering, assessment UI, and batch progress synchronization in `TestEvaluationComponent`.
+  - Added contextual attention explanation cards, page continuation mismatch detection, and needs-attention validation rules (`backend/test_needs_attention_rules.py`).
+  - Added multi-student PDF grouping support (`backend/test_multi_student_grouping.py`) and enhanced media handling and memory management for split PDF segments (`backend/app.py`, `math.service.ts`).
+- **Question Paper & Paper Schedules (`backend/db/models.py`, `backend/others/paper_schedules.py`, `question-paper.component.ts`, `create-question-paper.component.ts/.html`, `scheduled-paper-test.component.ts/.html`)**:
+  - Added backend and frontend support for paper schedules, question paper creation/testing, and paper review access configuration (`paper-review-access-dialog.component.ts`, `paper-test-results.component.ts`, `schedule-test.component.html/.scss`).
+- **Admin, Institute & User Exam Updates (`backend/others/institute.py`, `backend/others/questions.py`, `institute-register.component.ts/.html`, `user-register.component.ts`, `questions.component.ts/.html`, `exam.component.ts/.html`)**:
+  - Updated institute registration and backend handling, admin question management (manual, bulk, and AI modes), and user exam templates.
+
+### Configuration & Styling
+- **Deployment & UI Styling (`web.config`, `styles.scss`)**:
+  - Added `web.config` for Angular routing and JSON MIME type handling, along with global style updates in `styles.scss`.
+
+### Version Tracking
+- Bumped application patch version to `2.6.13` across `version.ts`, `package.json`, `package-lock.json`, and changelog.
+
+---
 ## [2.6.12] - 2026-11-26
 
 ### Features & Enhancements
