@@ -721,7 +721,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     const savedSection = sessionStorage.getItem('test_eval_section');
     const savedSubject = sessionStorage.getItem('test_eval_subject');
     if (savedClass && savedClass !== 'ALL') this.selectedClass = savedClass;
-    if (savedSection && savedSection !== 'ALL') this.selectedSection = savedSection;
+    if (savedSection) this.selectedSection = savedSection;
     if (savedSubject && savedSubject !== 'ALL') this.selectedSubject = savedSubject;
 
     this.initFilterCascade();
@@ -830,6 +830,9 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
   }
 
   get selectedSectionName(): string {
+    if (this.selectedSection === 'ALL') {
+      return `All ${this.terminology.teamPlural}`;
+    }
     const s = this.sectionList.find(x => String(x.id) === String(this.selectedSection));
     if (s && s.id !== 'ALL') return s.name;
     if (this.selectedExamId && this.testDetails?.section && this.testDetails.section !== '—' && this.testDetails.section !== this.terminology.teamLabel) {
@@ -851,7 +854,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     return (
       (this.isSuperAdmin && !!this.selectedInstitute) ||
       (this.selectedClass && this.selectedClass !== 'ALL') ||
-      (this.selectedSection && this.selectedSection !== 'ALL') ||
+      !!this.selectedSection ||
       (this.selectedSubject && this.selectedSubject !== 'ALL') ||
       !!this.selectedExamId ||
       this.filterCreatedByMe ||
@@ -1081,11 +1084,15 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     return !!value && value !== 'ALL';
   }
 
+  private isSectionSelected(value: string | null | undefined): boolean {
+    return !!value;
+  }
+
   private areMandatoryFiltersSelected(): boolean {
     return (
       (!this.isSuperAdmin || !!this.selectedInstitute) &&
       this.isFilterSelected(this.selectedClass) &&
-      this.isFilterSelected(this.selectedSection) &&
+      this.isSectionSelected(this.selectedSection) &&
       this.isFilterSelected(this.selectedSubject)
     );
   }
@@ -1099,7 +1106,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       notify(`Please select a ${this.terminology.deptLabel}.`, 'error');
       return;
     }
-    if (!this.isFilterSelected(this.draftSection)) {
+    if (!this.isSectionSelected(this.draftSection)) {
       notify(`Please select a ${this.terminology.teamLabel}.`, 'error');
       return;
     }
@@ -1315,7 +1322,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     this.sectionList = filtered.map(t => ({ id: t.id, name: t.name }));
 
     // If current selectedSection is no longer in sectionList (once departments are loaded), reset to ''
-    if (this.classList.length > 0 && this.selectedSection && !this.sectionList.some(s => s.id === this.selectedSection)) {
+    if (this.classList.length > 0 && this.selectedSection && this.selectedSection !== 'ALL' && !this.sectionList.some(s => s.id === this.selectedSection)) {
       this.selectedSection = '';
     }
   }
@@ -1456,7 +1463,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       return false;
     });
     this.draftSectionList = filtered.map(t => ({ id: t.id, name: t.name }));
-    if (this.classList.length > 0 && this.draftSection && !this.draftSectionList.some(s => s.id === this.draftSection)) {
+    if (this.classList.length > 0 && this.draftSection && this.draftSection !== 'ALL' && !this.draftSectionList.some(s => s.id === this.draftSection)) {
       this.draftSection = '';
     }
   }
@@ -1479,7 +1486,7 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     const ready =
       (!this.isSuperAdmin || !!this.draftInstitute) &&
       this.isFilterSelected(this.draftClass) &&
-      this.isFilterSelected(this.draftSection) &&
+      this.isSectionSelected(this.draftSection) &&
       this.isFilterSelected(this.draftSubject);
 
     if (!ready) {
@@ -1497,12 +1504,24 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       return depts.includes(selClassId) || (!!selClassName && depts.includes(selClassName));
     });
 
-    const selSecId = String(this.draftSection).trim().toLowerCase();
-    const selSecName = (this.draftSectionList.find(s => String(s.id).trim().toLowerCase() === selSecId)?.name || '').trim().toLowerCase();
-    filtered = filtered.filter((e) => {
-      const teams = (e.teams || []).map((t: any) => String(t).trim().toLowerCase());
-      return teams.includes(selSecId) || (!!selSecName && teams.includes(selSecName));
-    });
+    if (this.draftSection === 'ALL') {
+      const allowedTokens = new Set<string>();
+      for (const s of this.draftSectionList) {
+        if (s.id) allowedTokens.add(String(s.id).trim().toLowerCase());
+        if (s.name) allowedTokens.add(String(s.name).trim().toLowerCase());
+      }
+      filtered = filtered.filter((e) => {
+        const teams = (e.teams || []).map((t: any) => String(t).trim().toLowerCase());
+        return teams.length === 0 || teams.some((t: string) => allowedTokens.has(t));
+      });
+    } else {
+      const selSecId = String(this.draftSection).trim().toLowerCase();
+      const selSecName = (this.draftSectionList.find(s => String(s.id).trim().toLowerCase() === selSecId)?.name || '').trim().toLowerCase();
+      filtered = filtered.filter((e) => {
+        const teams = (e.teams || []).map((t: any) => String(t).trim().toLowerCase());
+        return teams.includes(selSecId) || (!!selSecName && teams.includes(selSecName));
+      });
+    }
 
     const selSubjId = String(this.draftSubject).trim().toLowerCase();
     const selSubjName = (this.subjectList.find(s => String(s.id).trim().toLowerCase() === selSubjId)?.name || '').trim().toLowerCase();
@@ -1601,7 +1620,17 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
     }
 
     // Filter by Section / Team
-    if (this.isFilterSelected(this.selectedSection)) {
+    if (this.selectedSection === 'ALL') {
+      const allowedTokens = new Set<string>();
+      for (const s of this.sectionList) {
+        if (s.id) allowedTokens.add(String(s.id).trim().toLowerCase());
+        if (s.name) allowedTokens.add(String(s.name).trim().toLowerCase());
+      }
+      filtered = filtered.filter((e) => {
+        const teams = (e.teams || []).map((t: any) => String(t).trim().toLowerCase());
+        return teams.length === 0 || teams.some((t: string) => allowedTokens.has(t));
+      });
+    } else if (this.isFilterSelected(this.selectedSection)) {
       const selSecId = String(this.selectedSection).trim().toLowerCase();
       const selSecName = (
         this.sectionList.find((s) => String(s.id).trim().toLowerCase() === selSecId)?.name || ''
@@ -1697,17 +1726,34 @@ export class TestEvaluationComponent implements OnInit, OnDestroy {
       deptName = matchD ? matchD.name : this.terminology.deptLabel;
     }
     let teamName = '—';
-    if (exam.teams && exam.teams.length > 0) {
-      const matchT = this.allInstituteTeams.find((s) => s.id === String(exam.teams[0])) || this.sectionList.find((s) => s.id === String(exam.teams[0]));
-      teamName = matchT ? matchT.name : this.terminology.teamLabel;
+    if (this.selectedSection === 'ALL') {
+      teamName = `All ${this.terminology.teamPlural}`;
+    } else if (exam.teams && exam.teams.length > 0) {
+      const resolvedNames = Array.from(
+        new Set(
+          exam.teams
+            .map((tid: any) => {
+              const matchT =
+                this.allInstituteTeams.find((s) => String(s.id) === String(tid)) ||
+                this.sectionList.find((s) => String(s.id) === String(tid));
+              return matchT ? matchT.name : '';
+            })
+            .filter(Boolean)
+        )
+      );
+      if (this.sectionList.length > 1 && resolvedNames.length >= this.sectionList.length) {
+        teamName = `All ${this.terminology.teamPlural}`;
+      } else {
+        teamName = resolvedNames.length ? resolvedNames.join(', ') : this.terminology.teamLabel;
+      }
     }
 
-    // Auto-sync selected filters from the exam if not set or ALL
+    // Auto-sync selected filters from the exam if not set (preserve 'ALL' for section)
     if ((!this.selectedClass || this.selectedClass === 'ALL') && exam.departments && exam.departments.length > 0) {
       this.selectedClass = String(exam.departments[0]);
       sessionStorage.setItem('test_eval_class', this.selectedClass);
     }
-    if ((!this.selectedSection || this.selectedSection === 'ALL') && exam.teams && exam.teams.length > 0) {
+    if (!this.selectedSection && exam.teams && exam.teams.length > 0) {
       this.selectedSection = String(exam.teams[0]);
       sessionStorage.setItem('test_eval_section', this.selectedSection);
     }

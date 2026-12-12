@@ -220,7 +220,7 @@ export class AdminUserRegisterComponent implements OnInit {
       country: [''],
       state: [''],
       city: [''],
-      username: ['', [Validators.required, Validators.minLength(3)]],
+      username: ['', [Validators.required, Validators.minLength(1)]],
       name: ['', [Validators.required, Validators.minLength(3)]],
       email: ['', [Validators.required, Validators.pattern(/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/)]],
       joining_date: [new Date()],

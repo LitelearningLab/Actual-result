@@ -138,6 +138,9 @@
                     <mat-option *ngIf="!filteredSectionList.length" disabled>
                       No {{ terminology.teamPlural.toLowerCase() }} found
                     </mat-option>
+                    <mat-option *ngIf="filteredSectionList.length && !teamFilterSearch?.trim()" value="ALL">
+                      All {{ terminology.teamPlural }}
+                    </mat-option>
                     <mat-option *ngFor="let s of filteredSectionList" [value]="s.id">
                       {{ s.name }}
                     </mat-option>
@@ -173,7 +176,7 @@
                 <mat-form-field appearance="outline" class="filter-item mandatory-field" hideRequiredMarker>
                   <mat-label>Test <span class="required-mark">*</span></mat-label>
                   <mat-select [(ngModel)]="draftExamId" name="filterTest" required
-                    [disabled]="(isSuperAdmin && !draftInstitute) || isLoadingExams || !draftClass || draftClass === 'ALL' || !draftSection || draftSection === 'ALL' || !draftSubject || draftSubject === 'ALL'"
+                    [disabled]="(isSuperAdmin && !draftInstitute) || isLoadingExams || !draftClass || draftClass === 'ALL' || !draftSection || !draftSubject || draftSubject === 'ALL'"
                     placeholder="Select Test">
                     <div class="select-search-option" (click)="$event.stopPropagation()" *ngIf="!isLoadingExams">
                       <input matInput class="select-search-input" placeholder="Search test..."

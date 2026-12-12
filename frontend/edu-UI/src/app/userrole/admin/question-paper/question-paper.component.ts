@@ -904,21 +904,72 @@ export class QuestionPaperComponent implements AfterViewInit, OnInit, OnDestroy 
     return pageIndex * pageSize + index + 1;
   }
 
+  private formatPaperSectionsLabel(e: any): string {
+    const rawTeams: string[] = Array.isArray(e?.teams)
+      ? e.teams.map((t: any) => String(t).trim()).filter(Boolean)
+      : [];
+
+    if (!rawTeams.length) return '';
+    if (rawTeams.some((t) => t.toUpperCase() === 'ALL')) {
+      return 'All Sections';
+    }
+
+    const deptTokens = (Array.isArray(e?.departments) ? e.departments : [])
+      .map((d: any) => String(d).trim().toLowerCase())
+      .filter(Boolean);
+
+    const deptNames = deptTokens.map((tok: string) => {
+      const matched = (this.departments || []).find(
+        (d: any) => String(d.id).trim().toLowerCase() === tok || String(d.name || '').trim().toLowerCase() === tok
+      );
+      return matched ? String(matched.name || '').trim().toLowerCase() : tok;
+    });
+
+    const classTeams = (this.teams || []).filter((t: any) => {
+      if (!deptTokens.length) return true;
+      const tDeptId = String(t.department_id || '').trim().toLowerCase();
+      const tDeptName = String(t.department_name || '').trim().toLowerCase();
+      return (
+        (tDeptId && deptTokens.includes(tDeptId)) ||
+        (tDeptName && (deptTokens.includes(tDeptName) || deptNames.includes(tDeptName)))
+      );
+    });
+
+    if (classTeams.length > 1) {
+      const teamTokens = new Set(rawTeams.map((t) => t.toLowerCase()));
+      const allSelected = classTeams.every((ct: any) => {
+        const ctId = String(ct.id || '').trim().toLowerCase();
+        const ctName = String(ct.name || '').trim().toLowerCase();
+        return (ctId && teamTokens.has(ctId)) || (ctName && teamTokens.has(ctName));
+      });
+      if (allSelected) {
+        return 'All Sections';
+      }
+    }
+
+    const resolvedNames = Array.from(
+      new Set(
+        rawTeams
+          .map((id) => this.getSelectedName(this.teams, id) || id)
+          .filter((name) => !!name && !(name.length > 25 && name.includes('-') && !name.includes(' ')))
+      )
+    );
+
+    return resolvedNames.join(', ');
+  }
+
   getTestSubtitle(e: any): string {
     let deptName = '';
     if (e.departments && e.departments.length) {
       deptName = this.getSelectedName(this.departments, e.departments[0]) || e.departments[0];
     }
-    let teamName = '';
-    if (e.teams && e.teams.length) {
-      teamName = this.getSelectedName(this.teams, e.teams[0]) || e.teams[0];
-    }
+    let teamName = this.formatPaperSectionsLabel(e);
     const subj = e.subject_name || e.subject || '';
 
     if (!deptName || deptName.length > 25 || (deptName.includes('-') && !deptName.includes(' '))) {
       deptName = 'Science';
     }
-    if (!teamName || teamName.length > 25 || (teamName.includes('-') && !teamName.includes('12-A'))) {
+    if (!teamName) {
       teamName = '12-A';
     }
     const finalSubj = subj || 'Physics';

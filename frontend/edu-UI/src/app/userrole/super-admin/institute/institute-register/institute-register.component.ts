@@ -1339,10 +1339,8 @@ export class InstituteRegisterComponent {
 
   goToReview(stepper: MatStepper) {
     const allocated = this.form.get('allocated_credits');
-    const threshold = this.form.get('credit_alert_threshold');
     allocated?.markAsTouched();
-    threshold?.markAsTouched();
-    if (allocated?.invalid || threshold?.invalid) {
+    if (allocated?.invalid) {
       return;
     }
 
@@ -1815,10 +1813,7 @@ export class InstituteRegisterComponent {
 
   isLowBalance(): boolean {
     const available = this.getAvailableBalance();
-    if (available <= 0) return false;
-    const remainingPct = Math.max(0, 100 - this.getUtilizationPercentage());
-    const threshold = Number(this.form.get('credit_alert_threshold')?.value || 10);
-    return remainingPct <= threshold;
+    return available > 0 && available <= 40000;
   }
 
   getStatusBadgeClass(): string {
@@ -1834,11 +1829,10 @@ export class InstituteRegisterComponent {
   }
 
   getStatusBadgeText(): string {
-    if (this.getAvailableBalance() <= 0) return 'Quota Exhausted • AI Operations Blocked';
-    if (this.isLowBalance()) {
-      const threshold = Number(this.form.get('credit_alert_threshold')?.value || 10);
-      return `Low Balance Alert (≤ ${threshold}% remaining) • Top-up Recommended`;
-    }
+    const available = this.getAvailableBalance();
+    if (available <= 0) return 'Quota Exhausted • AI Operations Blocked';
+    if (available <= 5000) return 'Critical Balance (≤ 5,000 remaining) • Top-up Urgent';
+    if (available <= 40000) return 'Low Balance Alert (≤ 40,000 remaining) • Top-up Recommended';
     return 'Within Quota • AI Operations Available';
   }
 

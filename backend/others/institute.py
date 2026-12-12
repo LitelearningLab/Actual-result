@@ -328,33 +328,17 @@ def insert_institute(data):
         institute_id = new_inst.institute_id
 
         if allocated_credits > 0:
-            try:
-                init_tx = InstituteCreditTransaction(
-                    institute_id=str(institute_id),
-                    transaction_type="INITIAL",
-                    credits=allocated_credits,
-                    previous_balance=0,
-                    new_balance=allocated_credits,
-                    reason="Initial institute quota setup",
-                    performed_by=created_by or "Super Admin",
-                    created_date=datetime.utcnow()
-                )
-                session.add(init_tx)
-
-                from others.ai_credit_notifications import credit_notification_manager
-                credit_notification_manager.create_notification(
-                    institute_id=str(institute_id),
-                    event_type="ALLOCATION",
-                    severity="INFO",
-                    title="AI Credits Allocated",
-                    message=f"{allocated_credits:,} AI credits allocated to {new_inst.name}.",
-                    credits_amount=allocated_credits,
-                    remaining_credits=allocated_credits,
-                    allocated_credits=allocated_credits,
-                    created_by=created_by or "Super Admin"
-                )
-            except Exception as _ne:
-                print(f"[register_institute] Credit notification notice: {_ne}")
+            init_tx = InstituteCreditTransaction(
+                institute_id=str(institute_id),
+                transaction_type="INITIAL",
+                credits=allocated_credits,
+                previous_balance=0,
+                new_balance=allocated_credits,
+                reason="Initial institute quota setup",
+                performed_by=created_by or "Super Admin",
+                created_date=datetime.utcnow()
+            )
+            session.add(init_tx)
 
         operation = "insert_locations"
         head_office_data = data.get('headOffice') or {}
@@ -482,7 +466,25 @@ def insert_institute(data):
             session.add(new_Subject)
 
         operation = "commit"
+        inst_name = new_inst.name
         session.commit()
+
+        if allocated_credits > 0:
+            try:
+                from others.ai_credit_notifications import credit_notification_manager
+                credit_notification_manager.create_notification(
+                    institute_id=str(institute_id),
+                    event_type="ALLOCATION",
+                    severity="INFO",
+                    title="AI Credits Allocated",
+                    message=f"{allocated_credits:,} AI credits allocated to {inst_name}.",
+                    credits_amount=allocated_credits,
+                    remaining_credits=allocated_credits,
+                    allocated_credits=allocated_credits,
+                    created_by=created_by or "Super Admin"
+                )
+            except Exception as _ne:
+                print(f"[register_institute] Credit notification notice: {_ne}")
 
         json_data = {
             "statusMessage": "Institute registered successfully",

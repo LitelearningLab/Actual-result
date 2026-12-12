@@ -7728,6 +7728,202 @@ def cancel_split_multi_student_job(batch_id):
     return {"status": True, "statusMessage": "Scanning cancelled"}, 200
 
 
+def _normalize_name_tokens(name_str):
+    """Extract lowercase alphanumeric tokens from a student name."""
+    return [t for t in re.findall(r"[a-z0-9]+", (name_str or "").lower()) if t]
+
+
+def _is_partial_name_match(page_name, active_name, active_is_ambiguous=False):
+    """
+    Checks whether a partial/shortened name on a continuation page matches
+    the currently active student's full name (e.g. 'Arun', 'Kumar', 'Arun K.').
+    """
+    p_tokens = _normalize_name_tokens(page_name)
+    a_tokens = _normalize_name_tokens(active_name)
+    if not p_tokens or not a_tokens:
+        return False
+
+    # Avoid matching tiny 1-2 character noise unless accompanied by another valid token
+    has_substantial_token = any(len(t) >= 3 for t in p_tokens)
+    if not has_substantial_token and not (len(p_tokens) >= 2 and any(len(t) >= 2 for t in p_tokens)):
+        return False
+
+    # If the page is ambiguous across multiple roster students on a new sheet start, do not guess
+    if active_is_ambiguous:
+        return False
+
+    matched_indices = set()
+    for pt in p_tokens:
+        found = False
+        for idx, at in enumerate(a_tokens):
+            if idx in matched_indices:
+                continue
+            # Exact token match or initial match (e.g., 'k' matches 'kumar')
+            if pt == at or (len(pt) == 1 and at.startswith(pt)) or (len(pt) >= 3 and at.startswith(pt)):
+                matched_indices.add(idx)
+                found = True
+                break
+        if not found:
+            return False
+
+    return len(matched_indices) > 0
+
+
+def _matches_active_student(insp, active_student, students_roster=None):
+    """
+    Determines whether an inspected page belongs to the currently active student.
+    Priority:
+      1. Conflicting roll number -> NEVER same student (Rule 5).
+      2. Same roll number -> ALWAYS same student (Rule 1).
+      3. Same user_id (when no roll conflict) -> same student.
+      4. Same full name with missing roll number -> same student (Rule 2).
+      5. Partial name with missing roll number -> same student if safe (Rule 3).
+    """
+    if not active_student:
+        return False
+
+    d_uid = str(insp.get("user_id") or "").strip()
+    d_roll = str(insp.get("roll_no") or "").strip().lower()
+    d_name = str(insp.get("student_name") or "").strip()
+
+    a_uid = str(active_student.get("user_id") or "").strip()
+    a_roll = str(active_student.get("roll_no") or "").strip().lower()
+    a_name = str(active_student.get("student_name") or "").strip()
+
+    # Rule 5: Different roll number = Different student (highest priority guard)
+    if d_roll and a_roll and d_roll != a_roll:
+        return False
+
+    # Rule 1: Same roll number = Same student (even if name is missing or partial)
+    if d_roll and a_roll and d_roll == a_roll:
+        return True
+
+    # Same matched user_id with no roll conflict
+    if d_uid and a_uid and d_uid == a_uid:
+        return True
+
+    # Rule 2 & Rule 3: Missing roll number on this page -> compare name against active student
+    if not d_roll and d_name and a_name:
+        norm_d = " ".join(_normalize_name_tokens(d_name))
+        norm_a = " ".join(_normalize_name_tokens(a_name))
+        if norm_d and norm_d == norm_a:
+            return True
+
+        # Check if partial name is ambiguous across multiple roster students when page looks like a new start
+        is_ambiguous_new_start = False
+        if insp.get("is_start") and students_roster:
+            matching_roster_count = sum(
+                1 for st in students_roster
+                if _is_partial_name_match(d_name, st.get("name") or "", active_is_ambiguous=False)
+            )
+            if matching_roster_count > 1:
+                is_ambiguous_new_start = True
+
+        if _is_partial_name_match(d_name, a_name, active_is_ambiguous=is_ambiguous_new_start):
+            return True
+
+    return False
+
+
+def _group_multi_student_pages(total_pages, inspections_by_pnum, students_roster, any_credit_exhausted=False):
+    """
+    Groups pages sequentially into per-student segments without a rigid page-count cap.
+    Preserves continuation pages (roll-only, name-only, partial-name, or blank/no-ID)
+    under the currently active student until a different student or conflicting ID is seen.
+    """
+    student_page_groups = {}
+    ordered_group_keys = []
+    active_student = None
+    active_key = None
+    unmatched_counter = 0
+    current_unmatched_key = None
+
+    def _start_or_append_unmatched(p_idx, insp):
+        nonlocal current_unmatched_key, unmatched_counter
+        if not current_unmatched_key:
+            unmatched_counter += 1
+            current_unmatched_key = f"unmatched_block_{unmatched_counter}"
+            student_page_groups[current_unmatched_key] = {
+                "user_id": None,
+                "student_name": "",
+                "roll_no": insp.get("roll_no") or "",
+                "is_matched": False,
+                "confidence": 0,
+                "matched_by": "Unmatched – AI credits exhausted" if any_credit_exhausted else "Unmatched",
+                "pages": [p_idx],
+                "_is_unmatched_block": True,
+            }
+            ordered_group_keys.append(current_unmatched_key)
+        else:
+            student_page_groups[current_unmatched_key]["pages"].append(p_idx)
+
+    for p_idx in range(total_pages):
+        pnum = p_idx + 1
+        insp = inspections_by_pnum.get(pnum, {})
+        uid = insp.get("user_id")
+        roll = str(insp.get("roll_no") or "").strip()
+        name = str(insp.get("student_name") or "").strip()
+        is_m = bool(insp.get("matched"))
+
+        # 1. Check if this page belongs to the currently active student (Rules 1, 2, 3, 5)
+        if active_student and _matches_active_student(insp, active_student, students_roster):
+            student_page_groups[active_key]["pages"].append(p_idx)
+            current_unmatched_key = None
+            continue
+
+        # 2. Check if this page clearly identifies a different registered student
+        st_key = str(uid) if uid else (roll.lower() if roll else None)
+        if is_m and (st_key or name):
+            if not st_key:
+                st_key = name.lower()
+            current_unmatched_key = None
+            active_key = st_key
+            if st_key not in student_page_groups:
+                student_page_groups[st_key] = {
+                    "user_id": uid,
+                    "student_name": name or f"Student (Roll {roll})",
+                    "roll_no": roll,
+                    "is_matched": True,
+                    "confidence": insp.get("confidence", 90),
+                    "matched_by": insp.get("matched_by", f"Detected on Page {pnum}"),
+                    "pages": [p_idx],
+                }
+                ordered_group_keys.append(st_key)
+            else:
+                student_page_groups[st_key]["pages"].append(p_idx)
+            active_student = student_page_groups[st_key]
+            continue
+
+        # 3. Rule 4: Page has NO name and NO roll number -> continuation of active student
+        has_any_id = bool(uid or roll or name)
+        if not has_any_id:
+            if active_student and active_key:
+                student_page_groups[active_key]["pages"].append(p_idx)
+                current_unmatched_key = None
+            else:
+                _start_or_append_unmatched(p_idx, insp)
+            continue
+
+        # 4. Page has conflicting/unrecognized roll number or ambiguous duplicate name on a new sheet
+        active_student = None
+        active_key = None
+        _start_or_append_unmatched(p_idx, insp)
+
+    # Finalize display labels for any unmatched blocks
+    final_groups = {}
+    for k in ordered_group_keys:
+        grp = student_page_groups[k]
+        if grp.pop("_is_unmatched_block", False):
+            pages = grp["pages"]
+            first_up = pages[0] + 1
+            last_up = pages[-1] + 1
+            p_label = f"Pages {first_up}–{last_up}" if first_up != last_up else f"Page {first_up}"
+            grp["student_name"] = f"Student not identified ({p_label})"
+        final_groups[k] = grp
+
+    return final_groups
+
+
 def split_and_identify_multi_student_pdf(request, current_user=None):
     """
     Splits a single multi-student PDF containing multiple students' answer sheets.
@@ -7959,23 +8155,55 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
         # Step A: Fast Text Layer Check (word-boundary match to avoid partial roll/name collisions)
         if p_text and len(p_text.strip()) > 3 and students_roster:
             norm_text = p_text.lower()
+            roll_matches = []
+            name_matches = []
             for st in students_roster:
                 st_name = (st.get("name") or "").lower().strip()
                 st_roll = (st.get("roll_no") or "").lower().strip()
-                name_hit = bool(st_name and len(st_name) >= 3 and re.search(rf'(?<!\w){re.escape(st_name)}(?!\w)', norm_text))
-                roll_hit = bool(st_roll and len(st_roll) >= 3 and re.search(rf'(?<!\w){re.escape(st_roll)}(?!\w)', norm_text))
-                if name_hit or roll_hit:
-                    return {
-                        "page_num": p_num,
-                        "is_start": True,
-                        "matched": True,
-                        "student_name": st.get("name"),
-                        "user_id": st.get("user_id"),
-                        "roll_no": st.get("roll_no"),
-                        "confidence": 98,
-                        "detected_text": st.get("name") or st.get("roll_no"),
-                        "matched_by": f"Identified on Page {p_num} (Text)",
-                    }
+                if st_roll and len(st_roll) >= 3 and re.search(rf'(?<!\w){re.escape(st_roll)}(?!\w)', norm_text):
+                    roll_matches.append(st)
+                elif st_name and len(st_name) >= 3 and re.search(rf'(?<!\w){re.escape(st_name)}(?!\w)', norm_text):
+                    name_matches.append(st)
+
+            if len(roll_matches) == 1:
+                st = roll_matches[0]
+                return {
+                    "page_num": p_num,
+                    "is_start": False,
+                    "matched": True,
+                    "student_name": st.get("name"),
+                    "user_id": st.get("user_id"),
+                    "roll_no": st.get("roll_no"),
+                    "confidence": 98,
+                    "detected_text": st.get("roll_no") or st.get("name"),
+                    "matched_by": f"Identified on Page {p_num} (Text)",
+                }
+            elif len(name_matches) == 1 and not roll_matches:
+                st = name_matches[0]
+                return {
+                    "page_num": p_num,
+                    "is_start": False,
+                    "matched": True,
+                    "student_name": st.get("name"),
+                    "user_id": st.get("user_id"),
+                    "roll_no": st.get("roll_no"),
+                    "confidence": 98,
+                    "detected_text": st.get("name"),
+                    "matched_by": f"Identified on Page {p_num} (Text)",
+                }
+            elif len(name_matches) > 1 and not roll_matches:
+                # Duplicate name without roll number: preserve name for context-aware grouping without guessing
+                return {
+                    "page_num": p_num,
+                    "is_start": False,
+                    "matched": False,
+                    "student_name": name_matches[0].get("name"),
+                    "user_id": None,
+                    "roll_no": "",
+                    "confidence": 60,
+                    "detected_text": name_matches[0].get("name"),
+                    "matched_by": f"Ambiguous name on Page {p_num} (Text)",
+                }
 
         # Step B: OpenAI Vision inspection on page header
         client = openai_client()
@@ -7990,9 +8218,11 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
                 "1. Student Identification: Read the handwritten Name and Roll Number / Register Number accurately.\n"
                 "2. Roster Cross-Reference (STRICT): Compare the handwritten name and roll number against Candidate Students Roster.\n"
                 "   - NEVER map a sheet to a roster student whose roll number conflicts with the handwritten roll number (for example, NEVER map '2308' to '2306').\n"
+                "   - Initials & Name Order: Students often write initials before or after their name, with or without periods/spaces (for example, 'V. Varshini', 'V Varshini', and 'Varshini V' refer to the same student). Treat these as matching formats.\n"
+                "   - Missing Roll Number: If no roll number is written on the sheet, still set 'matched': true and 'user_id' when the handwritten name (accounting for initials and name order) unambiguously matches a single student in the roster.\n"
                 "   - Only set 'matched': true and 'user_id' when the handwritten name/roll number unambiguously matches that roster student.\n"
-                "   - If the student is not in the roster or the roll number does not match anyone in the roster, set 'matched': false, 'user_id': null, and still put the exact transcribed name and roll number in 'student_name', 'roll_no', and 'detected_text'.\n"
-                "3. Boundary Detection (is_start): Set 'is_start': true if this page is the start of a student's answer sheet (e.g., contains student name/roll number header, title box, 'Section-A', or Question 1).\n\n"
+                "   - If the student is not in the roster, multiple roster students match ambiguously, or the roll number does not match anyone in the roster, set 'matched': false, 'user_id': null, and still put the exact transcribed name and roll number in 'student_name', 'roll_no', and 'detected_text'.\n"
+                "3. Boundary Detection (is_start): Set 'is_start': true ONLY if this page clearly begins a NEW student's answer paper (e.g., cover/title block, 'Section-A', or Question 1). If it only repeats a student's name or roll number in a top header while continuing later questions (e.g., Q4, Q5), set 'is_start': false.\n\n"
                 f"Candidate Students Roster:\n{json.dumps(roster_summary, ensure_ascii=False)}\n\n"
                 "Return ONLY a valid JSON object (no markdown, no backticks):\n"
                 '{\n'
@@ -8042,7 +8272,6 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
                             parsed = json.loads(raw_c)
                         except Exception as j_err:
                             # Fallback regex parsing if AI responded with markdown bullet points
-                            import re
                             clean_name = None
                             clean_roll = None
                             name_match = re.search(r"(?:student|name)[:\*\s]+([A-Za-z0-9_\s\-]+)", raw_c, re.IGNORECASE)
@@ -8079,6 +8308,19 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
                                 if d_roll and s_roll and d_roll != s_roll:
                                     parsed["user_id"] = None
                                     parsed["matched"] = False
+                                elif not d_roll and d_name:
+                                    # If multiple roster students share this exact name and no roll_no was seen, do not guess
+                                    same_name_cnt = sum(
+                                        1 for r_st in students_roster
+                                        if str(r_st.get("name") or "").strip().lower() == d_name
+                                    )
+                                    if same_name_cnt > 1:
+                                        parsed["user_id"] = None
+                                        parsed["matched"] = False
+                                    else:
+                                        parsed["student_name"] = st.get("name")
+                                        parsed["roll_no"] = st.get("roll_no")
+                                        parsed["matched"] = True
                                 else:
                                     parsed["student_name"] = st.get("name")
                                     parsed["roll_no"] = st.get("roll_no")
@@ -8088,34 +8330,8 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
                                 parsed["user_id"] = None
                                 parsed["matched"] = False
 
-                            if not parsed.get("user_id") and (d_roll or d_name):
-                                matched_st = None
-                                if d_roll:
-                                    matched_st = next(
-                                        (st for st in students_roster if str(st.get("roll_no") or "").strip().lower() == d_roll),
-                                        None,
-                                    )
-                                if not matched_st and d_name:
-                                    matched_st = next(
-                                        (
-                                            st for st in students_roster
-                                            if str(st.get("name") or "").strip().lower() == d_name
-                                            and (not d_roll or not str(st.get("roll_no") or "").strip())
-                                        ),
-                                        None,
-                                    )
-                                if matched_st:
-                                    parsed["user_id"] = str(matched_st.get("user_id"))
-                                    parsed["student_name"] = matched_st.get("name")
-                                    parsed["roll_no"] = matched_st.get("roll_no")
-                                    parsed["matched"] = True
-                                    parsed["is_start"] = True
-                                else:
-                                    parsed["matched"] = False
-
-                            # If a student was matched, mark as start boundary for that student's section
-                            if parsed.get("matched") and (parsed.get("user_id") or parsed.get("student_name")):
-                                parsed["is_start"] = True
+                            if not parsed.get("user_id"):
+                                parsed["matched"] = False
 
                             return parsed
                 else:
@@ -8342,72 +8558,13 @@ def split_and_identify_multi_student_pdf(request, current_user=None):
                     except Exception as _notif_err:
                         print(f"[split_multi_student_pdf] Bell notification error: {_notif_err}", flush=True)
 
-                # Detect typical pages per student from identified start pages
-                start_page_indices = [
-                    p_idx for p_idx in range(total_pages)
-                    if inspections_by_pnum.get(p_idx + 1, {}).get("is_start") and (
-                        inspections_by_pnum.get(p_idx + 1, {}).get("user_id") or
-                        inspections_by_pnum.get(p_idx + 1, {}).get("student_name")
-                    )
-                ]
-                typical_pages = 4
-                if len(start_page_indices) >= 2:
-                    diffs = [start_page_indices[i] - start_page_indices[i-1] for i in range(1, len(start_page_indices)) if start_page_indices[i] > start_page_indices[i-1]]
-                    if diffs:
-                        typical_pages = max(1, min(diffs))
-                elif fixed_pages:
-                    typical_pages = fixed_pages
-
-                # Group all pages across the PDF by student (Merges multi-page papers for each student)
-                student_page_groups = {}
-                unmatched_pages = []
-                last_known_key = None
-
-                for p_idx in range(total_pages):
-                    pnum = p_idx + 1
-                    insp = inspections_by_pnum.get(pnum, {})
-                    uid = insp.get("user_id")
-                    roll = str(insp.get("roll_no") or "").strip().lower()
-                    name = str(insp.get("student_name") or "").strip()
-                    is_m = bool(insp.get("matched"))
-                    is_start = bool(insp.get("is_start"))
-
-                    st_key = str(uid) if uid else (roll if roll else (name.lower() if name else None))
-
-                    if st_key and (is_start or st_key not in student_page_groups):
-                        last_known_key = st_key
-                        if st_key not in student_page_groups:
-                            student_page_groups[st_key] = {
-                                "user_id": uid,
-                                "student_name": name or f"Student (Roll {roll})",
-                                "roll_no": insp.get("roll_no") or "",
-                                "is_matched": is_m,
-                                "confidence": insp.get("confidence", 90 if is_m else 0),
-                                "matched_by": insp.get("matched_by", f"Detected on Page {pnum}"),
-                                "pages": [p_idx],
-                            }
-                        else:
-                            student_page_groups[st_key]["pages"].append(p_idx)
-                    elif last_known_key and last_known_key in student_page_groups and len(student_page_groups[last_known_key]["pages"]) < typical_pages:
-                        student_page_groups[last_known_key]["pages"].append(p_idx)
-                    else:
-                        last_known_key = None
-                        unmatched_pages.append(p_idx)
-
-                if unmatched_pages:
-                    first_up = unmatched_pages[0] + 1
-                    last_up = unmatched_pages[-1] + 1
-                    p_label = f"Pages {first_up}–{last_up}" if first_up != last_up else f"Page {first_up}"
-                    u_key = f"unmatched_remaining_{first_up}_{last_up}"
-                    student_page_groups[u_key] = {
-                        "user_id": None,
-                        "student_name": f"Student not identified ({p_label})",
-                        "roll_no": "",
-                        "is_matched": False,
-                        "confidence": 0,
-                        "matched_by": "Unmatched – AI credits exhausted" if any_credit_exhausted else "Unmatched",
-                        "pages": unmatched_pages,
-                    }
+                # Group all pages sequentially across the PDF by active student context
+                student_page_groups = _group_multi_student_pages(
+                    total_pages=total_pages,
+                    inspections_by_pnum=inspections_by_pnum,
+                    students_roster=students_roster,
+                    any_credit_exhausted=any_credit_exhausted,
+                )
 
                 # 5. Extract sub-PDFs in memory for each unique student combining ALL their pages (no disk writes)
                 segments = []
